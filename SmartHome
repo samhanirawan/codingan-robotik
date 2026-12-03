@@ -1,0 +1,113 @@
+#include <Servo.h>
+
+// Pin sesuai rangkaian Arduino UNO pada proyek
+const byte PIN_LED = 2;
+const byte PIN_BUZZER = 3;
+const byte PIN_FLAME = 4;       // KY-026 D0, active-HIGH pada modul ini
+const byte PIN_SOUND = 5;       // KY-037 D0
+const byte PIN_DOOR_TRIGGER = 6; // Grove Touch Sensor
+const byte PIN_DOOR_SERVO = 7;
+const byte PIN_WINDOW_SERVO = 8;
+const byte PIN_ROOF_SERVO = 9;
+const byte PIN_RAIN = 10;       // DO dari modul komparator hujan LM393
+
+// Sesuaikan sudut dengan mekanisme servo yang digunakan
+const int CLOSED_ANGLE = 0;
+const int OPEN_ANGLE = 90;
+const unsigned long DOOR_HOLD_MS = 3000UL;
+const unsigned long SOUND_QUIET_MS = 250UL;
+const unsigned long SOUND_LOCKOUT_MS = 500UL;
+const unsigned int FIRE_TONE_HZ = 2000;
+
+// Output digital LM393 dapat dibalik melalui trimpot/varian modul.
+// Ubah menjadi false bila D10 justru HIGH saat sensor basah.
+const bool RAIN_ACTIVE_LOW = true;
+
+Servo doorServo;
+Servo windowServo;
+Servo roofServo;
+
+bool doorIsOpen = false;
+bool ledIsOn = false;
+bool previousTouch = false;
+bool soundLatched = false;
+unsigned long doorOpenedAt = 0;
+unsigned long lastSoundHighAt = 0;
+unsigned long lastSoundToggleAt = 0;
+
+void setup() {
+  pinMode(PIN_LED, OUTPUT);
+  pinMode(PIN_BUZZER, OUTPUT);
+  pinMode(PIN_FLAME, INPUT);
+  pinMode(PIN_SOUND, INPUT);
+  pinMode(PIN_DOOR_TRIGGER, INPUT);
+  pinMode(PIN_RAIN, INPUT);
+
+  digitalWrite(PIN_LED, LOW);
+  noTone(PIN_BUZZER);
+
+  doorServo.attach(PIN_DOOR_SERVO);
+  windowServo.attach(PIN_WINDOW_SERVO);
+  roofServo.attach(PIN_ROOF_SERVO);
+  doorServo.write(CLOSED_ANGLE);
+  windowServo.write(CLOSED_ANGLE);
+  roofServo.write(CLOSED_ANGLE);
+}
+
+void updateAutomaticDoor(unsigned long now) {
+  const bool touchNow = digitalRead(PIN_DOOR_TRIGGER) == HIGH;
+  if (touchNow && !previousTouch) {
+    doorServo.write(OPEN_ANGLE);
+    doorIsOpen = true;
+    doorOpenedAt = now;
+  }
+  previousTouch = touchNow;
+
+  if (doorIsOpen && now - doorOpenedAt >= DOOR_HOLD_MS) {
+    doorServo.write(CLOSED_ANGLE);
+    doorIsOpen = false;
+  }
+}
+
+void updateSoundControlledLight(unsigned long now) {
+  // KY-037 D0 menghasilkan pulsa pada puncak suara; gabungkan pulsa singkat
+  // sebagai satu kejadian lalu tunggu kondisi hening sebelum mempersenjatai ulang.
+  if (digitalRead(PIN_SOUND) == HIGH) {
+    lastSoundHighAt = now;
+    if (!soundLatched && now - lastSoundToggleAt >= SOUND_LOCKOUT_MS) {
+      ledIsOn = !ledIsOn;
+      digitalWrite(PIN_LED, ledIsOn ? HIGH : LOW);
+      lastSoundToggleAt = now;
+      soundLatched = true;
+    }
+  } else if (soundLatched && now - lastSoundHighAt >= SOUND_QUIET_MS) {
+    soundLatched = false;
+  }
+}
+
+void updateRainRoof() {
+  const int rainState = digitalRead(PIN_RAIN);
+  const bool raining = RAIN_ACTIVE_LOW ? (rainState == LOW) : (rainState == HIGH);
+  roofServo.write(raining ? CLOSED_ANGLE : OPEN_ANGLE);
+}
+
+void updateFireResponse() {
+  // KY-026 pada rangkaian ini aktif-HIGH saat api melewati ambang sensor.
+  const bool fireDetected = digitalRead(PIN_FLAME) == HIGH;
+  if (fireDetected) {
+    tone(PIN_BUZZER, FIRE_TONE_HZ);
+    windowServo.write(OPEN_ANGLE);
+  } else {
+    noTone(PIN_BUZZER);
+    windowServo.write(CLOSED_ANGLE);
+  }
+}
+
+void loop() {
+  const unsigned long now = millis();
+  updateAutomaticDoor(now);
+  updateSoundControlledLight(now);
+  updateRainRoof();
+  updateFireResponse();
+  delay(5);
+}
