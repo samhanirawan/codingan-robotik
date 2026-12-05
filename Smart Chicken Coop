@@ -2,302 +2,384 @@
 #include <WebServer.h>
 #include <ESP32Servo.h>
 #include <ArduinoJson.h>
+#include "time.h"
 
-// ==========================================
-// KONFIGURASI WIFI
-// ==========================================
-const char* ssid = "NAMA_WIFI_ANDA";
-const char* password = "PASSWORD_WIFI_ANDA";
+// ================= KONFIGURASI WIFI & WAKTU =================
+const char* ssid = "NAMA_WIFI";
+const char* password = "PASSWORD_WIFI";
 
-// ==========================================
-// KONFIGURASI PIN
-// ==========================================
-const int PIN_LDR = 34;          // Pin Analog Sensor LDR
-const int PIN_RELAY_LAMP = 26;   // Relay 1: Bohlam Penghangat
-const int PIN_RELAY_PUMP = 27;   // Relay 2: Mini Water Pump (4xAA)
-const int PIN_SERVO = 18;        // Servo Pemberi Pakan
+const char* ntpServer = "pool.ntp.org";
+const long  gmtOffset_sec = 25200; // WIB (UTC+7)
+const int   daylightOffset_sec = 0;
 
-// Catatan: Kebanyakan modul relay 5V bersifat ACTIVE LOW (LOW = NYALA, HIGH = MATI).
-// Jika relay Anda ACTIVE HIGH, tukar nilai RELAY_ON menjadi HIGH dan RELAY_OFF menjadi LOW.
-const int RELAY_ON = LOW;
-const int RELAY_OFF = HIGH;
+// ================= KONFIGURASI PIN =================
+#define RELAY_PUMP_PIN 26  // Channel 1: Pompa Minum
+#define RELAY_LAMP_PIN 27  // Channel 2: Lampu Bohlam (Fitting)
+#define SERVO_PIN      13  // Servo Katup Pakan
+#define LDR_PIN        34  // Sensor LDR (ADC1)
 
-// ==========================================
-// VARIABEL SISTEM & STATUS
-// ==========================================
-WebServer server(80);
+// Sesuaikan dengan modul relay dan kabel di terminal NO/COM:
+// Jika terbalik, tukar nilai RELAY_ON dan RELAY_OFF.
+#define RELAY_ON  HIGH
+#define RELAY_OFF LOW
+
 Servo feederServo;
+WebServer server(80);
 
-bool autoMode = true;            // Mode Otomatis (True) / Manual (False)
-int ldrValue = 0;                // Nilai pembacaan sensor LDR (0 - 4095)
-int ldrThreshold = 2000;         // Batas gelap (sesuaikan dengan kondisi kandang)
+// ================= STATUS & PENGATURAN =================
+bool pumpState = false;
+bool lampState = false;
+bool autoLampByLdr = true; // Aktifkan kontrol bohlam otomatis via LDR
 
-bool lampState = false;          // Status Lampu
-bool pumpState = false;          // Status Pompa Air
-String lastFeedTime = "Belum ada";
+int ldrRawValue = 0;
+int ldrDarkThreshold = 1800; // Nilai ADC (0-4095): makin gelap, nilai makin tinggi (sesuaikan)
 
-// ==========================================
-// TAMPILAN WEBSITE MODERN (HTML + CSS + JS)
-// ==========================================
+// Jadwal Pakan Otomatis (Jam & Menit)
+int feedHour1 = 7,  feedMin1 = 0;  bool feed1Enabled = true;
+int feedHour2 = 16, feedMin2 = 30; bool feed2Enabled = true;
+int lastFedMinute = -1;
+
+// ================= FUNGSI AKTUATOR =================
+void beriPakan(int durasiBukaMs = 1500) {
+  feederServo.write(90);
+  delay(durasiBukaMs);
+  feederServo.write(0);
+}
+
+void setPompa(bool state) {
+  pumpState = state;
+  digitalWrite(RELAY_PUMP_PIN, pumpState ? RELAY_ON : RELAY_OFF);
+}
+
+void setLampu(bool state) {
+  lampState = state;
+  digitalWrite(RELAY_LAMP_PIN, lampState ? RELAY_ON : RELAY_OFF);
+}
+
+void updateLdrLamp() {
+  ldrRawValue = analogRead(LDR_PIN);
+  if (autoLampByLdr) {
+    bool shouldBeOn = (ldrRawValue >= ldrDarkThreshold);
+    if (shouldBeOn != lampState) {
+      setLampu(shouldBeOn);
+    }
+  }
+}
+
+// ================= ANTARMUKA WEB =================
 const char index_html[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html lang="id">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Smart Coop Pro | IoT Dashboard</title>
+  <title>Smart Kandang Ayam</title>
   <style>
     :root {
-      --bg-color: #0f172a;
-      --card-bg: #1e293b;
-      --text-main: #f8fafc;
-      --text-muted: #94a3b8;
-      --accent: #38bdf8;
-      --success: #10b981;
-      --warning: #f59e0b;
-      --danger: #ef4444;
-      --border: #334155;
+      --bg: #0f172a; --card: #1e293b; --text: #f8fafc;
+      --muted: #94a3b8; --primary: #3b82f6; --success: #10b981;
+      --warning: #f59e0b; --border: #334155;
     }
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; }
-    body { background-color: var(--bg-color); color: var(--text-main); padding: 20px; display: flex; justify-content: center; }
-    .container { max-width: 900px; width: 100%; }
-    
-    /* Header */
-    header { display: flex; justify-content: space-between; align-items: center; padding-bottom: 20px; border-bottom: 1px solid var(--border); margin-bottom: 24px; flex-wrap: wrap; gap: 15px; }
-    .brand h1 { font-size: 1.5rem; font-weight: 700; display: flex; align-items: center; gap: 10px; }
-    .brand p { color: var(--text-muted); font-size: 0.875rem; margin-top: 4px; }
-    .status-badge { background: rgba(16, 185, 129, 0.15); color: var(--success); padding: 6px 14px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; display: flex; align-items: center; gap: 6px; }
-    .dot { width: 8px; height: 8px; background: var(--success); border-radius: 50%; animation: pulse 1.5s infinite; }
-    @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.4; } 100% { opacity: 1; } }
-
-    /* Mode Banner */
-    .mode-bar { background: var(--card-bg); border: 1px solid var(--border); border-radius: 12px; padding: 16px 20px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
-    .mode-info h3 { font-size: 1rem; margin-bottom: 4px; }
-    .mode-info p { font-size: 0.8rem; color: var(--text-muted); }
-
-    /* Grid Cards */
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px; }
-    .card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 16px; padding: 20px; transition: transform 0.2s, border-color 0.2s; display: flex; flex-direction: column; justify-content: space-between; }
-    .card:hover { border-color: var(--accent); transform: translateY(-2px); }
-    .card-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 16px; }
-    .icon-box { width: 44px; height: 44px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.4rem; background: rgba(56, 189, 248, 0.1); }
-    .card-title { font-size: 1.05rem; font-weight: 600; margin-bottom: 4px; }
-    .card-sub { font-size: 0.8rem; color: var(--text-muted); }
-    
-    /* Sensor Value & Progress */
-    .metric { font-size: 2rem; font-weight: 700; margin: 10px 0; }
-    .progress-bg { width: 100%; height: 8px; background: #0f172a; border-radius: 4px; overflow: hidden; margin-bottom: 12px; }
-    .progress-fill { height: 100%; background: var(--warning); width: 50%; transition: width 0.4s ease; }
-
-    /* Switch Toggle */
-    .switch { position: relative; display: inline-block; width: 52px; height: 28px; }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', system-ui, sans-serif; }
+    body { background: var(--bg); color: var(--text); padding: 20px; display: flex; justify-content: center; }
+    .container { width: 100%; max-width: 480px; }
+    header { text-align: center; margin-bottom: 20px; }
+    header h1 { font-size: 1.45rem; margin-bottom: 6px; }
+    .clock { font-size: 1rem; color: var(--primary); font-weight: 600; background: var(--card); display: inline-block; padding: 6px 14px; border-radius: 20px; border: 1px solid var(--border); }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 18px; margin-bottom: 14px; }
+    .card-title { font-size: 0.85rem; color: var(--muted); margin-bottom: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; }
+    .control-row { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border); gap: 10px; }
+    .control-row:last-child { border-bottom: none; padding-bottom: 0; }
+    .control-info h3 { font-size: 1rem; margin-bottom: 2px; }
+    .control-info p { font-size: 0.82rem; color: var(--muted); }
+    .switch { position: relative; display: inline-block; width: 50px; height: 26px; flex-shrink: 0; }
     .switch input { opacity: 0; width: 0; height: 0; }
-    .slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: #334155; transition: .3s; border-radius: 28px; }
-    .slider:before { position: absolute; content: ""; height: 20px; width: 20px; left: 4px; bottom: 4px; background-color: white; transition: .3s; border-radius: 50%; }
-    input:checked + .slider { background-color: var(--accent); }
+    .slider { position: absolute; cursor: pointer; inset: 0; background-color: #475569; transition: .25s; border-radius: 34px; }
+    .slider:before { position: absolute; content: ""; height: 18px; width: 18px; left: 4px; bottom: 4px; background-color: white; transition: .25s; border-radius: 50%; }
+    input:checked + .slider { background-color: var(--success); }
     input:checked + .slider:before { transform: translateX(24px); }
-    input:disabled + .slider { opacity: 0.4; cursor: not-allowed; }
-
-    /* Buttons */
-    .btn { width: 100%; padding: 12px; border: none; border-radius: 10px; font-weight: 600; font-size: 0.9rem; cursor: pointer; transition: 0.2s; display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 12px; }
-    .btn-primary { background: var(--accent); color: #0f172a; }
-    .btn-primary:hover { background: #7dd3fc; }
-    .btn-primary:active { transform: scale(0.98); }
-
-    /* Range Slider */
-    input[type=range] { width: 100%; margin-top: 8px; accent-color: var(--accent); cursor: pointer; }
-    .state-pill { display: inline-block; padding: 4px 10px; border-radius: 6px; font-size: 0.75rem; font-weight: 600; background: #0f172a; }
+    .btn { width: 100%; padding: 11px; border: none; border-radius: 10px; font-size: 0.95rem; font-weight: 600; cursor: pointer; color: white; }
+    .btn-feed { background: var(--warning); color: #0f172a; margin-top: 12px; }
+    .btn-save { background: var(--primary); margin-top: 10px; }
+    .schedule-item, .threshold-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 10px; }
+    input[type="time"], input[type="number"] { background: var(--bg); color: var(--text); border: 1px solid var(--border); padding: 7px 10px; border-radius: 8px; font-size: 0.95rem; }
+    input[type="number"] { width: 95px; }
+    .toast { text-align: center; font-size: 0.85rem; color: var(--success); margin-top: 8px; min-height: 18px; }
   </style>
 </head>
 <body>
   <div class="container">
     <header>
-      <div class="brand">
-        <h1>🐔 Smart Coop Pro</h1>
-        <p>Sistem Otomasi & Monitoring Kandang Ayam Berbasis ESP32</p>
-      </div>
-      <div class="status-badge"><span class="dot"></span> ESP32 Online</div>
+      <h1>Smart Kandang Ayam</h1>
+      <div class="clock" id="clock">Memuat waktu...</div>
     </header>
 
-    <!-- Mode Otomatis / Manual -->
-    <div class="mode-bar">
-      <div class="mode-info">
-        <h3>Mode Otomatis Sensor Cahaya (LDR)</h3>
-        <p>Lampu penghangat otomatis menyala saat kandang gelap / malam hari</p>
+    <div class="card">
+      <div class="card-title">Kontrol Pompa &amp; Bohlam</div>
+
+      <div class="control-row">
+        <div class="control-info">
+          <h3>Pompa Minum</h3>
+          <p id="pump-status">Status: Mati</p>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="pumpToggle" onchange="toggleDevice('pump', this.checked)">
+          <span class="slider"></span>
+        </label>
       </div>
-      <label class="switch">
-        <input type="checkbox" id="autoToggle" onchange="toggleAuto()" checked>
-        <span class="slider"></span>
-      </label>
+
+      <div class="control-row">
+        <div class="control-info">
+          <h3>Bohlam Kandang</h3>
+          <p id="lamp-status">Status: Mati</p>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="lampToggle" onchange="toggleDevice('lamp', this.checked)">
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="control-row">
+        <div class="control-info">
+          <h3>Otomatis Bohlam (LDR)</h3>
+          <p id="ldr-info">Cahaya ADC: -</p>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="ldrAutoToggle" onchange="saveLdrConfig()">
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="threshold-row" style="margin-top: 10px; margin-bottom: 0;">
+        <span style="font-size: 0.9rem;">Ambang Gelap (ADC)</span>
+        <input type="number" id="ldrThreshold" min="100" max="4000" step="50" value="1800" onchange="saveLdrConfig()">
+      </div>
+
+      <button class="btn btn-feed" onclick="triggerFeed()">Beri Pakan Sekarang</button>
     </div>
 
-    <div class="grid">
-      <!-- Card 1: Sensor LDR -->
-      <div class="card">
+    <div class="card">
+      <div class="card-title">Jadwal Pakan Otomatis</div>
+
+      <div class="schedule-item">
+        <span>Jadwal 1</span>
         <div>
-          <div class="card-header">
-            <div>
-              <div class="card-title">Intensitas Cahaya</div>
-              <div class="card-sub">Sensor LDR (GPIO 34)</div>
-            </div>
-            <div class="icon-box">☀️</div>
-          </div>
-          <div class="metric" id="ldrVal">0</div>
-          <div class="progress-bg"><div class="progress-fill" id="ldrBar"></div></div>
-        </div>
-        <div>
-          <div style="display:flex; justify-content:space-between; font-size:0.8rem; color:var(--text-muted);">
-            <span>Batas Gelap: <strong id="threshText" style="color:var(--text-main)">2000</strong></span>
-            <span id="lightCondition">--</span>
-          </div>
-          <input type="range" id="threshSlider" min="200" max="3800" step="100" value="2000" onchange="updateThreshold(this.value)">
+          <input type="time" id="time1" value="07:00">
+          <input type="checkbox" id="en1" checked style="transform: scale(1.25); margin-left: 8px;">
         </div>
       </div>
 
-      <!-- Card 2: Bohlam Penghangat -->
-      <div class="card">
+      <div class="schedule-item">
+        <span>Jadwal 2</span>
         <div>
-          <div class="card-header">
-            <div>
-              <div class="card-title">Lampu Penghangat</div>
-              <div class="card-sub">Relay 5V (Bohlam Fitting)</div>
-            </div>
-            <div class="icon-box">💡</div>
-          </div>
-          <div class="metric" id="lampStatusText">MATI</div>
-        </div>
-        <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px solid var(--border); padding-top:14px;">
-          <span class="state-pill" id="lampModeNote">Dikontrol Sensor</span>
-          <label class="switch">
-            <input type="checkbox" id="lampToggle" onchange="controlDevice('lamp', this.checked)" disabled>
-            <span class="slider"></span>
-          </label>
+          <input type="time" id="time2" value="16:30">
+          <input type="checkbox" id="en2" checked style="transform: scale(1.25); margin-left: 8px;">
         </div>
       </div>
 
-      <!-- Card 3: Pemberi Makan Otomatis -->
-      <div class="card">
-        <div>
-          <div class="card-header">
-            <div>
-              <div class="card-title">Pemberi Pakan</div>
-              <div class="card-sub">Motor Servo Dispenser</div>
-            </div>
-            <div class="icon-box">🌾</div>
-          </div>
-          <p class="card-sub" style="margin-top:8px;">Terakhir diberi pakan:</p>
-          <div style="font-size:1.1rem; font-weight:600; margin:6px 0;" id="lastFeed">Belum ada</div>
-        </div>
-        <button class="btn btn-primary" onclick="triggerFeed()">
-          <span>⚡ Beri Pakan Sekarang</span>
-        </button>
-      </div>
+      <button class="btn btn-save" onclick="saveSchedule()">Simpan Jadwal</button>
+      <div class="toast" id="toast"></div>
+    </div>
+  </div>
 
-      <!-- Card 4: Mini Water Pump -->
-      <div class="card">
-        <div>
-          <div class="card-header">
-            <div>
-              <div class="card-title">Pompa Air Minum</div>
-              <div class="card-sub">Relay + Baterai 4xAA</div>
-            </div>
-            <div class="icon-box">💧</div>
-          </div>
-          <div class="metric" id="pumpStatusText">MATI</div>
-        </div>
-        <div style="display:flex; justify-content:space-between; align-items:center; border-top:1px solid var(--border); padding-top:14px;">
-          <span class="state-pill">Kontrol Manual</span>
-          <label class="switch">
+  <script>
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.innerText = msg;
+      setTimeout(() => { t.innerText = ''; }, 2500);
+    }
 
-// Catat waktu aktif (uptime) sebagai log sederhana
-unsigned long sec = millis() / 1000;
-unsigned long min = sec / 60;
-unsigned long hr = min / 60;
-lastFeedTime = "Aktif ke-" + String(hr) + "j " + String(min % 60) + "m " + String(sec % 60) + "d";
-}
-// ==========================================
-// HANDLER API WEB SERVER
-// ==========================================
+    async function fetchStatus() {
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+        document.getElementById('clock').innerText = data.time + ' WIB';
+
+        document.getElementById('pumpToggle').checked = data.pump;
+        document.getElementById('pump-status').innerText = 'Status: ' + (data.pump ? 'Menyala' : 'Mati');
+
+        document.getElementById('lampToggle').checked = data.lamp;
+        document.getElementById('lampToggle').disabled = data.ldrAuto;
+        document.getElementById('lamp-status').innerText = 'Status: ' + (data.lamp ? 'Menyala' : 'Mati') + (data.ldrAuto ? ' (Mode LDR)' : ' (Manual)');
+
+        document.getElementById('ldrAutoToggle').checked = data.ldrAuto;
+        document.getElementById('ldrThreshold').value = data.ldrThreshold;
+        document.getElementById('ldr-info').innerText = 'Cahaya ADC: ' + data.ldrValue + ' | Ambang: ' + data.ldrThreshold;
+
+        document.getElementById('time1').value = data.t1;
+        document.getElementById('en1').checked = data.en1;
+        document.getElementById('time2').value = data.t2;
+        document.getElementById('en2').checked = data.en2;
+      } catch (e) { console.error(e); }
+    }
+
+    async function toggleDevice(device, state) {
+      await fetch(`/api/control?device=${device}&state=${state ? 1 : 0}`);
+      fetchStatus();
+    }
+
+    async function saveLdrConfig() {
+      const auto = document.getElementById('ldrAutoToggle').checked ? 1 : 0;
+      const th = document.getElementById('ldrThreshold').value;
+      await fetch(`/api/ldr?auto=${auto}&threshold=${th}`);
+      showToast('Pengaturan LDR disimpan.');
+      fetchStatus();
+    }
+
+    async function triggerFeed() {
+      showToast('Menggerakkan servo pakan...');
+      await fetch('/api/feed');
+      showToast('Pakan diberikan.');
+    }
+
+    async function saveSchedule() {
+      const t1 = document.getElementById('time1').value;
+      const en1 = document.getElementById('en1').checked ? 1 : 0;
+      const t2 = document.getElementById('time2').value;
+      const en2 = document.getElementById('en2').checked ? 1 : 0;
+      await fetch(`/api/schedule?t1=${t1}&en1=${en1}&t2=${t2}&en2=${en2}`);
+      showToast('Jadwal pakan disimpan.');
+    }
+
+    fetchStatus();
+    setInterval(fetchStatus, 3000);
+  </script>
+</body>
+</html>
+)rawliteral";
+
+// ================= HANDLER API =================
 void handleRoot() {
-server.send(200, "text/html", index_html);
+  server.send_P(200, "text/html", index_html);
 }
+
 void handleStatus() {
-StaticJsonDocument<256> doc;
-doc["ldr"] = ldrValue;
-doc["threshold"] = ldrThreshold;
-doc["auto"] = autoMode;
-doc["lamp"] = lampState;
-doc["pump"] = pumpState;
-doc["lastFeed"] = lastFeedTime;
-String jsonResponse;
-serializeJson(doc, jsonResponse);
-server.send(200, "application/json", jsonResponse);
+  struct tm timeinfo;
+  char timeStr[10] = "--:--:--";
+  if (getLocalTime(&timeinfo)) {
+    strftime(timeStr, sizeof(timeStr), "%H:%M:%S", &timeinfo);
+  }
+
+  char t1Str[6], t2Str[6];
+  sprintf(t1Str, "%02d:%02d", feedHour1, feedMin1);
+  sprintf(t2Str, "%02d:%02d", feedHour2, feedMin2);
+
+  StaticJsonDocument<320> doc;
+  doc["time"] = timeStr;
+  doc["pump"] = pumpState;
+  doc["lamp"] = lampState;
+  doc["ldrAuto"] = autoLampByLdr;
+  doc["ldrValue"] = ldrRawValue;
+  doc["ldrThreshold"] = ldrDarkThreshold;
+  doc["t1"] = t1Str;
+  doc["en1"] = feed1Enabled;
+  doc["t2"] = t2Str;
+  doc["en2"] = feed2Enabled;
+
+  String output;
+  serializeJson(doc, output);
+  server.send(200, "application/json", output);
 }
-void handleSet() {
-if (server.hasArg("auto")) {
-autoMode = server.arg("auto").toInt() == 1;
+
+void handleControl() {
+  if (server.hasArg("device") && server.hasArg("state")) {
+    String dev = server.arg("device");
+    bool st = (server.arg("state") == "1");
+    if (dev == "pump") setPompa(st);
+    if (dev == "lamp") {
+      autoLampByLdr = false; // Beralih ke manual saat toggle bohlam ditekan
+      setLampu(st);
+    }
+  }
+  server.send(200, "text/plain", "OK");
 }
-if (server.hasArg("lamp") && !autoMode) {
-setLamp(server.arg("lamp").toInt() == 1);
+
+void handleLdrConfig() {
+  if (server.hasArg("auto")) {
+    autoLampByLdr = (server.arg("auto") == "1");
+  }
+  if (server.hasArg("threshold")) {
+    ldrDarkThreshold = constrain(server.arg("threshold").toInt(), 100, 4000);
+  }
+  updateLdrLamp();
+  server.send(200, "text/plain", "LDR Updated");
 }
-if (server.hasArg("pump")) {
-setPump(server.arg("pump").toInt() == 1);
-}
-if (server.hasArg("threshold")) {
-ldrThreshold = server.arg("threshold").toInt();
-}
-server.send(200, "text/plain", "OK");
-}
+
 void handleFeed() {
-dispenseFood();
-server.send(200, "text/plain", "Fed");
+  beriPakan(1500);
+  server.send(200, "text/plain", "Fed");
 }
-// ==========================================
-// SETUP & LOOP UTAMA
-// ==========================================
+
+void handleSchedule() {
+  if (server.hasArg("t1") && server.hasArg("t2")) {
+    String t1 = server.arg("t1");
+    feedHour1 = t1.substring(0, 2).toInt();
+    feedMin1  = t1.substring(3, 5).toInt();
+    feed1Enabled = (server.arg("en1") == "1");
+
+    String t2 = server.arg("t2");
+    feedHour2 = t2.substring(0, 2).toInt();
+    feedMin2  = t2.substring(3, 5).toInt();
+    feed2Enabled = (server.arg("en2") == "1");
+  }
+  server.send(200, "text/plain", "Saved");
+}
+
+// ================= SETUP & LOOP =================
 void setup() {
-Serial.begin(115200);
-// Inisialisasi Pin
-pinMode(PIN_LDR, INPUT);
-pinMode(PIN_RELAY_LAMP, OUTPUT);
-pinMode(PIN_RELAY_PUMP, OUTPUT);
-// Kondisi awal mati semua
-setLamp(false);
-setPump(false);
-// Inisialisasi Servo
-feederServo.attach(PIN_SERVO);
-feederServo.write(0); // Posisi tertutup
-// Koneksi ke WiFi
-Serial.print("Menghubungkan ke WiFi ");
-Serial.println(ssid);
-WiFi.begin(ssid, password);
-while (WiFi.status() != WL_CONNECTED) {
-delay(500);
-Serial.print(".");
+  Serial.begin(115200);
+
+  pinMode(RELAY_PUMP_PIN, OUTPUT);
+  pinMode(RELAY_LAMP_PIN, OUTPUT);
+  pinMode(LDR_PIN, INPUT);
+
+  setPompa(false);
+  setLampu(false);
+
+  feederServo.attach(SERVO_PIN);
+  feederServo.write(0);
+
+  WiFi.begin(ssid, password);
+  Serial.print("Menghubungkan ke WiFi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nIP Address: " + WiFi.localIP().toString());
+
+  configTime(gmtOffset_sec, daylightOffset_sec, ntpServer);
+
+  server.on("/", handleRoot);
+  server.on("/api/status", handleStatus);
+  server.on("/api/control", handleControl);
+  server.on("/api/ldr", handleLdrConfig);
+  server.on("/api/feed", handleFeed);
+  server.on("/api/schedule", handleSchedule);
+  server.begin();
 }
-Serial.println("\nWiFi Terhubung!");
-Serial.print("Buka browser dan akses IP: http://");
-Serial.println(WiFi.localIP());
-// Routing Web Server
-server.on("/", handleRoot);
-server.on("/status", handleStatus);
-server.on("/set", handleSet);
-server.on("/feed", handleFeed);
-server.begin();
-}
+
 void loop() {
-server.handleClient();
-// Baca sensor LDR secara berkala
-ldrValue = analogRead(PIN_LDR);
-// Logika Mode Otomatis untuk Bohlam Penghangat
-// Catatan: Pada modul LDR umum, nilai analog TINGGI = GELAP, RENDAH = TERANG.
-// Jika modul LDR Anda terbalik, ubah tanda '>' menjadi '<' di bawah ini.
-if (autoMode) {
-if (ldrValue > ldrThreshold) {
-if (!lampState) setLamp(true);
-} else {
-if (lampState) setLamp(false);
-}
-}
-delay(50);
+  server.handleClient();
+
+  static unsigned long lastLdrCheck = 0;
+  if (millis() - lastLdrCheck >= 1000) {
+    lastLdrCheck = millis();
+    updateLdrLamp();
+  }
+
+  struct tm timeinfo;
+  if (getLocalTime(&timeinfo)) {
+    int currentHour = timeinfo.tm_hour;
+    int currentMin  = timeinfo.tm_min;
+    int currentSec  = timeinfo.tm_sec;
+
+    if (currentSec == 0 && currentMin != lastFedMinute) {
+      bool match1 = feed1Enabled && (currentHour == feedHour1 && currentMin == feedMin1);
+      bool match2 = feed2Enabled && (currentHour == feedHour2 && currentMin == feedMin2);
+      if (match1 || match2) {
+        lastFedMinute = currentMin;
+        beriPakan(1500);
+      }
+    }
+  }
 }
