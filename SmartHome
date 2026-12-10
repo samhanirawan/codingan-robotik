@@ -1,90 +1,95 @@
 #include <Servo.h>
 
-// Pin sesuai rangkaian Arduino UNO pada proyek
-const byte PIN_BUZZER = 3;
-const byte PIN_FLAME = 4;       // KY-026 D0, active-HIGH pada modul ini
+// Deklarasi Pin Sensor & Aktuator
+const int pinTouch   = 6;
+const int pinHujan   = 10;
+const int pinApi     = 4;
+const int pinBuzzer  = 3;
+const int pinServoPintu   = 9;
+const int pinServoJemuran = 7;
 
-const byte PIN_DOOR_TRIGGER = 6; // Grove Touch Sensor
-const byte PIN_DOOR_SERVO = 7;
-const byte PIN_WINDOW_SERVO = 8;
-const byte PIN_ROOF_SERVO = 9;
-const byte PIN_RAIN = 10;       // DO dari modul komparator hujan LM393
+// Inisialisasi Objek Servo
+Servo servoPintu;
+Servo servoJemuran;
 
-// Sesuaikan sudut dengan mekanisme servo yang digunakan
-const int CLOSED_ANGLE = 0;
-const int OPEN_ANGLE = 90;
-const unsigned long DOOR_HOLD_MS = 3000UL;
+// Pengaturan Sudut Servo (Sesuaikan dengan posisi mekanik Anda)
+const int PINTU_TERTUTUP   = 0;
+const int PINTU_TERBUKA    = 90;
+const int JEMURAN_TERBUKA  = 0;   // Posisi cerah (jemuran di luar)
+const int JEMURAN_TERTUTUP = 90;  // Posisi hujan (atap menutup jemuran)
 
-const unsigned int FIRE_TONE_HZ = 2000;
-
-// Output digital LM393 dapat dibalik melalui trimpot/varian modul.
-// Ubah menjadi false bila D10 justru HIGH saat sensor basah.
-const bool RAIN_ACTIVE_LOW = true;
-
-Servo doorServo;
-Servo windowServo;
-Servo roofServo;
-
-bool doorIsOpen = false;
-bool previousTouch = false;
-unsigned long doorOpenedAt = 0;
+// Variabel Timer Non-Blocking untuk Pintu
+unsigned long waktuPintuBuka = 0;
+bool pintuSedangBuka = false;
+const unsigned long DURASI_PINTU = 2000; // 5000 ms = 5 detik
 
 void setup() {
-  pinMode(PIN_BUZZER, OUTPUT);
-  pinMode(PIN_FLAME, INPUT);
-  pinMode(PIN_DOOR_TRIGGER, INPUT);
-  pinMode(PIN_RAIN, INPUT);
+  Serial.begin(9600);
 
-  noTone(PIN_BUZZER);
+  // Konfigurasi Mode Pin
+  pinMode(pinTouch, INPUT);
+  pinMode(pinHujan, INPUT);
+  pinMode(pinApi, INPUT);
+  pinMode(pinBuzzer, OUTPUT);
 
-  doorServo.attach(PIN_DOOR_SERVO);
-  windowServo.attach(PIN_WINDOW_SERVO);
-  roofServo.attach(PIN_ROOF_SERVO);
-  doorServo.write(CLOSED_ANGLE);
-  windowServo.write(CLOSED_ANGLE);
-  roofServo.write(CLOSED_ANGLE);
-}
+  // Hubungkan Servo ke Pin
+  servoPintu.attach(pinServoPintu);
+  servoJemuran.attach(pinServoJemuran);
 
-void updateAutomaticDoor(unsigned long now) {
-  const bool touchNow = digitalRead(PIN_DOOR_TRIGGER) == HIGH;
-  if (touchNow && !previousTouch) {
-    doorServo.write(OPEN_ANGLE);
-    doorIsOpen = true;
-    doorOpenedAt = now;
-  }
-  previousTouch = touchNow;
-
-  if (doorIsOpen && now - doorOpenedAt >= DOOR_HOLD_MS) {
-    doorServo.write(CLOSED_ANGLE);
-    doorIsOpen = false;
-  }
-}
-
-
-
-void updateRainRoof() {
-  const int rainState = digitalRead(PIN_RAIN);
-  const bool raining = RAIN_ACTIVE_LOW ? (rainState == LOW) : (rainState == HIGH);
-  roofServo.write(raining ? CLOSED_ANGLE : OPEN_ANGLE);
-}
-
-void updateFireResponse() {
-  // KY-026 pada rangkaian ini aktif-HIGH saat api melewati ambang sensor.
-  const bool fireDetected = digitalRead(PIN_FLAME) == HIGH;
-  if (fireDetected) {
-    tone(PIN_BUZZER, FIRE_TONE_HZ);
-    windowServo.write(OPEN_ANGLE);
-  } else {
-    noTone(PIN_BUZZER);
-    windowServo.write(CLOSED_ANGLE);
-  }
+  // Posisi Awal saat Arduino menyala
+  servoPintu.write(PINTU_TERTUTUP);
+  servoJemuran.write(JEMURAN_TERBUKA);
+  digitalWrite(pinBuzzer, LOW);
 }
 
 void loop() {
-  const unsigned long now = millis();
-  updateAutomaticDoor(now);
-  
-  updateRainRoof();
-  updateFireResponse();
-  delay(5);
+  // Membaca status semua sensor
+  int statusTouch = digitalRead(pinTouch);
+  int statusHujan = digitalRead(pinHujan);
+  int statusApi   = digitalRead(pinApi);
+
+  // ==========================================================
+  // 1. LOGIKA SENSOR API & BUZZER (Prioritas Utama Keamanan)
+  // Modul sensor api umumnya bernilai LOW saat mendeteksi api
+  // ==========================================================
+  if (statusApi == LOW) {
+    digitalWrite(pinBuzzer, LOW);      // Buzzer berbunyi
+    servoPintu.write(PINTU_TERBUKA);    // Pintu terbuka otomatis untuk evakuasi
+    pintuSedangBuka = true;            // Reset timer pintu manual
+    Serial.println("BAHAYA! Api terdeteksi!");
+  } 
+  else {
+    digitalWrite(pinBuzzer, HIGH);       // Matikan buzzer jika aman
+
+    // ========================================================
+    // 2. LOGIKA TOUCH SENSOR UNTUK PINTU OTOMATIS
+    // Berjalan hanya jika kondisi aman dari api
+    // ========================================================
+    if (statusTouch == HIGH && !pintuSedangBuka) {
+      servoPintu.write(PINTU_TERBUKA);
+      pintuSedangBuka = true;
+      waktuPintuBuka = millis();        // Catat waktu pintu mulai dibuka
+      Serial.println("Pintu dibuka via Touch Sensor");
+    }
+
+    // Cek apakah sudah 5 detik sejak pintu dibuka
+    if (pintuSedangBuka && (millis() - waktuPintuBuka >= DURASI_PINTU)) {
+      servoPintu.write(PINTU_TERTUTUP);
+      pintuSedangBuka = false;
+      Serial.println("Pintu tertutup otomatis");
+    }
+  }
+
+  // ==========================================================
+  // 3. LOGIKA SENSOR HUJAN UNTUK JEMURAN OTOMATIS
+  // Modul sensor hujan umumnya bernilai LOW saat terkena air
+  // ==========================================================
+  if (statusHujan == LOW) {
+    servoJemuran.write(JEMURAN_TERTUTUP);
+    Serial.println("Hujan turun! Jemuran ditutup.");
+  } else {
+    servoJemuran.write(JEMURAN_TERBUKA);
+  }
+
+  delay(100); // Jeda singkat untuk stabilitas pembacaan sensor
 }
