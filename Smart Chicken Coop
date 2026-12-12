@@ -1,385 +1,114 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ESP32Servo.h>
-#include <ArduinoJson.h>
-#include "time.h"
 
-// ================= KONFIGURASI WIFI & WAKTU =================
+// Kredensial WiFi
 const char* ssid = "NAMA_WIFI";
 const char* password = "PASSWORD_WIFI";
 
-const char* ntpServer = "pool.ntp.org";
-const long  gmtOffset_sec = 25200; // WIB (UTC+7)
-const int   daylightOffset_sec = 0;
+// Definisi Pin
+const int servoPin = 13;
+const int relayPompaPin = 12;
 
-// ================= KONFIGURASI PIN =================
-#define RELAY_PUMP_PIN 26  // Channel 1: Pompa Minum
-#define RELAY_LAMP_PIN 27  // Channel 2: Lampu Bohlam (Fitting)
-#define SERVO_PIN      13  // Servo Katup Pakan
-#define LDR_PIN        34  // Sensor LDR (ADC1)
-
-// Sesuaikan dengan modul relay dan kabel di terminal NO/COM:
-// Jika terbalik, tukar nilai RELAY_ON dan RELAY_OFF.
-#define RELAY_ON  HIGH
-#define RELAY_OFF LOW
-
-Servo feederServo;
+Servo myServo;
 WebServer server(80);
 
-// ================= STATUS & PENGATURAN =================
-bool pumpState = false;
-bool lampState = false;
-bool autoLampByLdr = true; // Aktifkan kontrol bohlam otomatis via LDR
+int posisiServo = 0;
+bool statusPompa = false; // false = mati, true = nyala
 
-int ldrRawValue = 0;
-int ldrDarkThreshold = 1800; // Nilai ADC (0-4095): makin gelap, nilai makin tinggi (sesuaikan)
+// Tampilan Antarmuka Web (HTML) untuk HP
+String buatHalamanWeb() {
+  String html = "<!DOCTYPE html><html><head>";
+  html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
+  html += "<style>";
+  html += "body { font-family: Arial; text-align: center; margin-top: 30px; background: #f4f4f9; }";
+  html += ".card { background: white; max-width: 350px; margin: auto; padding: 20px; border-radius: 12px; box-shadow: 0 4px 8px rgba(0,0,0,0.1); }";
+  html += "button { padding: 15px 25px; font-size: 16px; border: none; border-radius: 8px; cursor: pointer; margin: 5px; color: white; }";
+  html += ".on { background-color: #28a745; } .off { background-color: #dc3545; }";
+  html += "input[type=range] { width: 100%; margin: 15px 0; }";
+  html += "</style></head><body>";
+  
+  html += "<div class='card'><h2>Kontrol ESP32</h2>";
+  
+  // Kontrol Pompa
+  html += "<h3>Pompa Air: " + String(statusPompa ? "MENYALA" : "MATI") + "</h3>";
+  html += "<a href='/pompa?state=1'><button class='on'>NYALAKAN</button></a>";
+  html += "<a href='/pompa?state=0'><button class='off'>MATIKAN</button></a>";
+  
+  html += "<hr style='margin: 25px 0;'>";
+  
+  // Kontrol Servo
+  html += "<h3>Sudut Servo: <span id='val'>" + String(posisiServo) + "</span>&deg;</h3>";
+  html += "<input type='range' min='0' max='180' value='" + String(posisiServo) + "' oninput='updateServo(this.value)'>";
+  html += "</div>";
 
-// Jadwal Pakan Otomatis (Jam & Menit)
-int feedHour1 = 7,  feedMin1 = 0;  bool feed1Enabled = true;
-int feedHour2 = 16, feedMin2 = 30; bool feed2Enabled = true;
-int lastFedMinute = -1;
-
-// ================= FUNGSI AKTUATOR =================
-void beriPakan(int durasiBukaMs = 1500) {
-  feederServo.write(90);
-  delay(durasiBukaMs);
-  feederServo.write(0);
+  // Script AJAX agar slider servo bergerak real-time tanpa reload halaman
+  html += "<script>";
+  html += "function updateServo(val) {";
+  html += "  document.getElementById('val').innerText = val;";
+  html += "  fetch('/servo?pos=' + val);";
+  html += "}";
+  html += "</script></body></html>";
+  
+  return html;
 }
 
-void setPompa(bool state) {
-  pumpState = state;
-  digitalWrite(RELAY_PUMP_PIN, pumpState ? RELAY_ON : RELAY_OFF);
-}
-
-void setLampu(bool state) {
-  lampState = state;
-  digitalWrite(RELAY_LAMP_PIN, lampState ? RELAY_ON : RELAY_OFF);
-}
-
-void updateLdrLamp() {
-  ldrRawValue = analogRead(LDR_PIN);
-  if (autoLampByLdr) {
-    bool shouldBeOn = (ldrRawValue >= ldrDarkThreshold);
-    if (shouldBeOn != lampState) {
-      setLampu(shouldBeOn);
-    }
-  }
-}
-
-// ================= ANTARMUKA WEB =================
-const char index_html[] PROGMEM = R"rawliteral(
-<!DOCTYPE html>
-<html lang="id">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Smart Kandang Ayam</title>
-  <style>
-    :root {
-      --bg: #0f172a; --card: #1e293b; --text: #f8fafc;
-      --muted: #94a3b8; --primary: #3b82f6; --success: #10b981;
-      --warning: #f59e0b; --border: #334155;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', system-ui, sans-serif; }
-    body { background: var(--bg); color: var(--text); padding: 20px; display: flex; justify-content: center; }
-    .container { width: 100%; max-width: 480px; }
-    header { text-align: center; margin-bottom: 20px; }
-    header h1 { font-size: 1.45rem; margin-bottom: 6px; }
-    .clock { font-size: 1rem; color: var(--primary); font-weight: 600; background: var(--card); display: inline-block; padding: 6px 14px; border-radius: 20px; border: 1px solid var(--border); }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 18px; margin-bottom: 14px; }
-    .card-title { font-size: 0.85rem; color: var(--muted); margin-bottom: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; }
-    .control-row { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--border); gap: 10px; }
-    .control-row:last-child { border-bottom: none; padding-bottom: 0; }
-    .control-info h3 { font-size: 1rem; margin-bottom: 2px; }
-    .control-info p { font-size: 0.82rem; color: var(--muted); }
-    .switch { position: relative; display: inline-block; width: 50px; height: 26px; flex-shrink: 0; }
-    .switch input { opacity: 0; width: 0; height: 0; }
-    .slider { position: absolute; cursor: pointer; inset: 0; background-color: #475569; transition: .25s; border-radius: 34px; }
-    .slider:before { position: absolute; content: ""; height: 18px; width: 18px; left: 4px; bottom: 4px; background-color: white; transition: .25s; border-radius: 50%; }
-    input:checked + .slider { background-color: var(--success); }
-    input:checked + .slider:before { transform: translateX(24px); }
-    .btn { width: 100%; padding: 11px; border: none; border-radius: 10px; font-size: 0.95rem; font-weight: 600; cursor: pointer; color: white; }
-    .btn-feed { background: var(--warning); color: #0f172a; margin-top: 12px; }
-    .btn-save { background: var(--primary); margin-top: 10px; }
-    .schedule-item, .threshold-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 10px; }
-    input[type="time"], input[type="number"] { background: var(--bg); color: var(--text); border: 1px solid var(--border); padding: 7px 10px; border-radius: 8px; font-size: 0.95rem; }
-    input[type="number"] { width: 95px; }
-    .toast { text-align: center; font-size: 0.85rem; color: var(--success); margin-top: 8px; min-height: 18px; }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <header>
-      <h1>Smart Kandang Ayam</h1>
-      <div class="clock" id="clock">Memuat waktu...</div>
-    </header>
-
-    <div class="card">
-      <div class="card-title">Kontrol Pompa &amp; Bohlam</div>
-
-      <div class="control-row">
-        <div class="control-info">
-          <h3>Pompa Minum</h3>
-          <p id="pump-status">Status: Mati</p>
-        </div>
-        <label class="switch">
-          <input type="checkbox" id="pumpToggle" onchange="toggleDevice('pump', this.checked)">
-          <span class="slider"></span>
-        </label>
-      </div>
-
-      <div class="control-row">
-        <div class="control-info">
-          <h3>Bohlam Kandang</h3>
-          <p id="lamp-status">Status: Mati</p>
-        </div>
-        <label class="switch">
-          <input type="checkbox" id="lampToggle" onchange="toggleDevice('lamp', this.checked)">
-          <span class="slider"></span>
-        </label>
-      </div>
-
-      <div class="control-row">
-        <div class="control-info">
-          <h3>Otomatis Bohlam (LDR)</h3>
-          <p id="ldr-info">Cahaya ADC: -</p>
-        </div>
-        <label class="switch">
-          <input type="checkbox" id="ldrAutoToggle" onchange="saveLdrConfig()">
-          <span class="slider"></span>
-        </label>
-      </div>
-
-      <div class="threshold-row" style="margin-top: 10px; margin-bottom: 0;">
-        <span style="font-size: 0.9rem;">Ambang Gelap (ADC)</span>
-        <input type="number" id="ldrThreshold" min="100" max="4000" step="50" value="1800" onchange="saveLdrConfig()">
-      </div>
-
-      <button class="btn btn-feed" onclick="triggerFeed()">Beri Pakan Sekarang</button>
-    </div>
-
-    <div class="card">
-      <div class="card-title">Jadwal Pakan Otomatis</div>
-
-      <div class="schedule-item">
-        <span>Jadwal 1</span>
-        <div>
-          <input type="time" id="time1" value="07:00">
-          <input type="checkbox" id="en1" checked style="transform: scale(1.25); margin-left: 8px;">
-        </div>
-      </div>
-
-      <div class="schedule-item">
-        <span>Jadwal 2</span>
-        <div>
-          <input type="time" id="time2" value="16:30">
-          <input type="checkbox" id="en2" checked style="transform: scale(1.25); margin-left: 8px;">
-        </div>
-      </div>
-
-      <button class="btn btn-save" onclick="saveSchedule()">Simpan Jadwal</button>
-      <div class="toast" id="toast"></div>
-    </div>
-  </div>
-
-  <script>
-    function showToast(msg) {
-      const t = document.getElementById('toast');
-      t.innerText = msg;
-      setTimeout(() => { t.innerText = ''; }, 2500);
-    }
-
-    async function fetchStatus() {
-      try {
-        const res = await fetch('/api/status');
-        const data = await res.json();
-        document.getElementById('clock').innerText = data.time + ' WIB';
-
-        document.getElementById('pumpToggle').checked = data.pump;
-        document.getElementById('pump-status').innerText = 'Status: ' + (data.pump ? 'Menyala' : 'Mati');
-
-        document.getElementById('lampToggle').checked = data.lamp;
-        document.getElementById('lampToggle').disabled = data.ldrAuto;
-        document.getElementById('lamp-status').innerText = 'Status: ' + (data.lamp ? 'Menyala' : 'Mati') + (data.ldrAuto ? ' (Mode LDR)' : ' (Manual)');
-
-        document.getElementById('ldrAutoToggle').checked = data.ldrAuto;
-        document.getElementById('ldrThreshold').value = data.ldrThreshold;
-        document.getElementById('ldr-info').innerText = 'Cahaya ADC: ' + data.ldrValue + ' | Ambang: ' + data.ldrThreshold;
-
-        document.getElementById('time1').value = data.t1;
-        document.getElementById('en1').checked = data.en1;
-        document.getElementById('time2').value = data.t2;
-        document.getElementById('en2').checked = data.en2;
-      } catch (e) { console.error(e); }
-    }
-
-    async function toggleDevice(device, state) {
-      await fetch(`/api/control?device=${device}&state=${state ? 1 : 0}`);
-      fetchStatus();
-    }
-
-    async function saveLdrConfig() {
-      const auto = document.getElementById('ldrAutoToggle').checked ? 1 : 0;
-      const th = document.getElementById('ldrThreshold').value;
-      await fetch(`/api/ldr?auto=${auto}&threshold=${th}`);
-      showToast('Pengaturan LDR disimpan.');
-      fetchStatus();
-    }
-
-    async function triggerFeed() {
-      showToast('Menggerakkan servo pakan...');
-      await fetch('/api/feed');
-      showToast('Pakan diberikan.');
-    }
-
-    async function saveSchedule() {
-      const t1 = document.getElementById('time1').value;
-      const en1 = document.getElementById('en1').checked ? 1 : 0;
-      const t2 = document.getElementById('time2').value;
-      const en2 = document.getElementById('en2').checked ? 1 : 0;
-      await fetch(`/api/schedule?t1=${t1}&en1=${en1}&t2=${t2}&en2=${en2}`);
-      showToast('Jadwal pakan disimpan.');
-    }
-
-    fetchStatus();
-    setInterval(fetchStatus, 3000);
-  </script>
-</body>
-</html>
-)rawliteral";
-
-// ================= HANDLER API =================
 void handleRoot() {
-  server.send_P(200, "text/html", index_html);
+  server.send(200, "text/html", buatHalamanWeb());
 }
 
-void handleStatus() {
-  struct tm timeinfo;
-  char timeStr[10] = "--:--:--";
-  if (getLocalTime(&timeinfo)) {
-    strftime(timeStr, sizeof(timeStr), "%H:%M:%S", &timeinfo);
-  }
-
-  char t1Str[6], t2Str[6];
-  sprintf(t1Str, "%02d:%02d", feedHour1, feedMin1);
-  sprintf(t2Str, "%02d:%02d", feedHour2, feedMin2);
-
-  StaticJsonDocument<320> doc;
-  doc["time"] = timeStr;
-  doc["pump"] = pumpState;
-  doc["lamp"] = lampState;
-  doc["ldrAuto"] = autoLampByLdr;
-  doc["ldrValue"] = ldrRawValue;
-  doc["ldrThreshold"] = ldrDarkThreshold;
-  doc["t1"] = t1Str;
-  doc["en1"] = feed1Enabled;
-  doc["t2"] = t2Str;
-  doc["en2"] = feed2Enabled;
-
-  String output;
-  serializeJson(doc, output);
-  server.send(200, "application/json", output);
-}
-
-void handleControl() {
-  if (server.hasArg("device") && server.hasArg("state")) {
-    String dev = server.arg("device");
-    bool st = (server.arg("state") == "1");
-    if (dev == "pump") setPompa(st);
-    if (dev == "lamp") {
-      autoLampByLdr = false; // Beralih ke manual saat toggle bohlam ditekan
-      setLampu(st);
+void handlePompa() {
+  if (server.hasArg("state")) {
+    int state = server.arg("state").toInt();
+    if (state == 1) {
+      statusPompa = true;
+      digitalWrite(relayPompaPin, LOW); // Relay umumnya Active LOW (LOW = Nyala)
+    } else {
+      statusPompa = false;
+      digitalWrite(relayPompaPin, HIGH); // HIGH = Mati
     }
+  }
+  server.sendHeader("Location", "/");
+  server.send(303);
+}
+
+void handleServo() {
+  if (server.hasArg("pos")) {
+    posisiServo = server.arg("pos").toInt();
+    myServo.write(posisiServo);
   }
   server.send(200, "text/plain", "OK");
 }
 
-void handleLdrConfig() {
-  if (server.hasArg("auto")) {
-    autoLampByLdr = (server.arg("auto") == "1");
-  }
-  if (server.hasArg("threshold")) {
-    ldrDarkThreshold = constrain(server.arg("threshold").toInt(), 100, 4000);
-  }
-  updateLdrLamp();
-  server.send(200, "text/plain", "LDR Updated");
-}
-
-void handleFeed() {
-  beriPakan(1500);
-  server.send(200, "text/plain", "Fed");
-}
-
-void handleSchedule() {
-  if (server.hasArg("t1") && server.hasArg("t2")) {
-    String t1 = server.arg("t1");
-    feedHour1 = t1.substring(0, 2).toInt();
-    feedMin1  = t1.substring(3, 5).toInt();
-    feed1Enabled = (server.arg("en1") == "1");
-
-    String t2 = server.arg("t2");
-    feedHour2 = t2.substring(0, 2).toInt();
-    feedMin2  = t2.substring(3, 5).toInt();
-    feed2Enabled = (server.arg("en2") == "1");
-  }
-  server.send(200, "text/plain", "Saved");
-}
-
-// ================= SETUP & LOOP =================
 void setup() {
   Serial.begin(115200);
 
-  pinMode(RELAY_PUMP_PIN, OUTPUT);
-  pinMode(RELAY_LAMP_PIN, OUTPUT);
-  pinMode(LDR_PIN, INPUT);
+  // Setup Relay Pompa (Matikan saat awal nyala)
+  pinMode(relayPompaPin, OUTPUT);
+  digitalWrite(relayPompaPin, HIGH);
 
-  setPompa(false);
-  setLampu(false);
+  // Setup Servo
+  myServo.attach(servoPin);
+  myServo.write(posisiServo);
 
-  feederServo.attach(SERVO_PIN);
-  feederServo.write(0);
-
+  // Koneksi WiFi
   WiFi.begin(ssid, password);
   Serial.print("Menghubungkan ke WiFi");
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
   }
-  Serial.println("\nIP Address: " + WiFi.localIP().toString());
+  Serial.println("\nTerhubung!");
+  Serial.print("Buka IP ini di browser HP: ");
+  Serial.println(WiFi.localIP());
 
-  configTime(gmtOffset_sec, daylightOffset_sec, ntpServer);
-
+  // Routing Web Server
   server.on("/", handleRoot);
-  server.on("/api/status", handleStatus);
-  server.on("/api/control", handleControl);
-  server.on("/api/ldr", handleLdrConfig);
-  server.on("/api/feed", handleFeed);
-  server.on("/api/schedule", handleSchedule);
+  server.on("/pompa", handlePompa);
+  server.on("/servo", handleServo);
   server.begin();
 }
 
 void loop() {
   server.handleClient();
-
-  static unsigned long lastLdrCheck = 0;
-  if (millis() - lastLdrCheck >= 1000) {
-    lastLdrCheck = millis();
-    updateLdrLamp();
-  }
-
-  struct tm timeinfo;
-  if (getLocalTime(&timeinfo)) {
-    int currentHour = timeinfo.tm_hour;
-    int currentMin  = timeinfo.tm_min;
-    int currentSec  = timeinfo.tm_sec;
-
-    if (currentSec == 0 && currentMin != lastFedMinute) {
-      bool match1 = feed1Enabled && (currentHour == feedHour1 && currentMin == feedMin1);
-      bool match2 = feed2Enabled && (currentHour == feedHour2 && currentMin == feedMin2);
-      if (match1 || match2) {
-        lastFedMinute = currentMin;
-        beriPakan(1500);
-      }
-    }
-  }
 }
