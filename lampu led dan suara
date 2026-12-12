@@ -1,0 +1,28 @@
+const int soundPin = 2;
+const int ledPin = 13;
+
+bool ledState = LOW;
+int lastSoundState = LOW;
+unsigned long lastTrigger = 0;
+const unsigned long debounceDelay = 250; // jeda agar 1 suara tidak terbaca ganda
+
+void setup() {
+  pinMode(soundPin, INPUT);
+  pinMode(ledPin, OUTPUT);
+  digitalWrite(ledPin, ledState);
+}
+
+void loop() {
+  int soundState = digitalRead(soundPin);
+  unsigned long now = millis();
+
+  // Deteksi saat sinyal suara berubah menjadi HIGH (aktif)
+  if (soundState == HIGH && lastSoundState == LOW && (now - lastTrigger > debounceDelay)) {
+    ledState = !ledState; // toggle nyala/mati
+    digitalWrite(ledPin, ledState);
+    lastTrigger = now;
+  }
+
+  lastSoundState = soundState;
+}
+
