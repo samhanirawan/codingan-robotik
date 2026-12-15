@@ -11,8 +11,8 @@ const int RELAY_PIN = 25; // Kontrol pompa air mini
 const int SERVO_PIN = 13; // Kontrol servo pakan
 
 // Kebanyakan modul relay aktif saat LOW (Active LOW)
-const int RELAY_ON  = LOW;
-const int RELAY_OFF = HIGH;
+const int RELAY_ON  = HIGH;
+const int RELAY_OFF = LOW;
 
 WebServer server(80);
 Servo pakanServo;
