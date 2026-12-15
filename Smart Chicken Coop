@@ -2,101 +2,171 @@
 #include <WebServer.h>
 #include <ESP32Servo.h>
 
-// Ganti dengan nama Wi-Fi dan Password Anda
-const char* ssid = "NAMA_WIFI_ANDA";
-const char* password = "PASSWORD_WIFI_ANDA";
+// ================= GANTI DENGAN WIFI ANDA =================
+const char* ssid     = "samsam";
+const char* password = "shashaaa";
+
+// ================= KONFIGURASI PIN =================
+const int RELAY_PIN = 25; // Kontrol pompa air mini
+const int SERVO_PIN = 13; // Kontrol servo pakan
+
+// Kebanyakan modul relay aktif saat LOW (Active LOW)
+const int RELAY_ON  = LOW;
+const int RELAY_OFF = HIGH;
 
 WebServer server(80);
-Servo myServo;
+Servo pakanServo;
 
-const int relayPin = 26;  // Pin Relay Pompa
-const int servoPin = 27;  // Pin Signal Servo
+bool pompaNyala = false;
 
-bool pumpState = false;
-int servoPos = 0;
+const char index_html[] PROGMEM = R"rawliteral(
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kontrol Kandang Ayam</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, sans-serif; }
+    body { background: #0f172a; color: #f8fafc; min-height: 100vh; display: flex; justify-content: center; align-items: center; padding: 20px; }
+    .box { width: 100%; max-width: 400px; background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 22px; }
+    h1 { font-size: 1.3rem; margin-bottom: 6px; text-align: center; }
+    .sub { font-size: 0.85rem; color: #94a3b8; text-align: center; margin-bottom: 20px; }
+    .card { background: #0f172a; border: 1px solid #334155; border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+    .title { font-size: 0.95rem; font-weight: 600; margin-bottom: 10px; display: flex; justify-content: space-between; }
+    .badge { font-size: 0.78rem; padding: 3px 9px; border-radius: 999px; background: #334155; color: #cbd5e1; }
+    .badge.on { background: rgba(16, 185, 129, 0.2); color: #34d399; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    button { width: 100%; padding: 12px; border: none; border-radius: 10px; font-size: 0.95rem; font-weight: 600; cursor: pointer; }
+    button:active { transform: scale(0.98); }
+    .btn-on { background: #10b981; color: #052e16; }
+    .btn-off { background: #ef4444; color: #ffffff; }
+    .btn-feed { background: #f59e0b; color: #1c1917; }
+    .info { text-align: center; font-size: 0.85rem; color: #38bdf8; min-height: 20px; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>Kontrol Kandang Ayam</h1>
+    <p class="sub">Kontrol pompa minum &amp; servo pakan via HP</p>
 
-// Halaman Web (Tampilan di HP)
-String getHTML() {
-  String html = "<!DOCTYPE html><html><head>";
-  html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
-  html += "<style>";
-  html += "body { font-family: Arial, sans-serif; text-align: center; margin-top: 30px; background: #f4f4f9; }";
-  html += ".btn { padding: 15px 30px; font-size: 18px; margin: 10px; border: none; border-radius: 8px; cursor: pointer; color: white; }";
-  html += ".on { background-color: #28a745; } .off { background-color: #dc3545; }";
-  html += ".servo { background-color: #007bff; }";
-  html += "</style></head><body>";
-  
-  html += "<h2>Kontrol Pompa & Servo ESP32</h2>";
-  
-  // Kontrol Pompa
-  html += "<h3>Status Pompa: " + String(pumpState ? "NYALA" : "MATI") + "</h3>";
-  html += "<a href='/pump/on'><button class='btn on'>NYALAKAN POMPA</button></a>";
-  html += "<a href='/pump/off'><button class='btn off'>MATIKAN POMPA</button></a>";
-  
-  // Kontrol Servo
-  html += "<h3>Sudut Servo: " + String(servoPos) + "&deg;</h3>";
-  html += "<a href='/servo?pos=0'><button class='btn servo'>0&deg;</button></a>";
-  html += "<a href='/servo?pos=90'><button class='btn servo'>90&deg;</button></a>";
-  html += "<a href='/servo?pos=180'><button class='btn servo'>180&deg;</button></a>";
-  
-  html += "</body></html>";
-  return html;
-}
+    <div class="card">
+      <div class="title">
+        <span>Pompa Air Minum</span>
+        <span id="statusBadge" class="badge">MATI</span>
+      </div>
+      <div class="row">
+        <button class="btn-on" onclick="setPompa('on')">Nyalakan</button>
+        <button class="btn-off" onclick="setPompa('off')">Matikan</button>
+      </div>
+    </div>
 
-void handleRoot() {
-  server.send(200, "text/html", getHTML());
-}
+    <div class="card">
+      <div class="title">
+        <span>Servo Pemberi Makan</span>
+        <span class="badge">KATUP</span>
+      </div>
+      <button class="btn-feed" onclick="beriPakan()">Beri Pakan Sekarang</button>
+    </div>
 
-void handlePumpOn() {
-  pumpState = true;
-  // Catatan: Kebanyakan modul relay bersifat Active LOW (LOW = Nyala, HIGH = Mati).
-  // Jika terbalik, tukar LOW menjadi HIGH.
-  digitalWrite(relayPin, LOW); 
-  server.sendHeader("Location", "/");
-  server.send(303);
-}
+    <div class="info" id="info"></div>
+  </div>
 
-void handlePumpOff() {
-  pumpState = false;
-  digitalWrite(relayPin, HIGH);
-  server.sendHeader("Location", "/");
-  server.send(303);
-}
+  <script>
+    function setInfo(msg) {
+      document.getElementById('info').innerText = msg;
+    }
 
-void handleServo() {
-  if (server.hasArg("pos")) {
-    servoPos = server.arg("pos").toInt();
-    myServo.write(servoPos);
-  }
-  server.sendHeader("Location", "/");
-  server.send(303);
+    function updateBadge(nyala) {
+      const b = document.getElementById('statusBadge');
+      b.innerText = nyala ? 'NYALA' : 'MATI';
+      b.className = nyala ? 'badge on' : 'badge';
+    }
+
+    async function setPompa(aksi) {
+      try {
+        const res = await fetch('/pompa?aksi=' + aksi);
+        const nyala = (await res.text()) === '1';
+        updateBadge(nyala);
+        setInfo(nyala ? 'Pompa air menyala' : 'Pompa air mati');
+      } catch (e) {
+        setInfo('Gagal menghubungi ESP32');
+      }
+    }
+
+    async function beriPakan() {
+      setInfo('Menggerakkan servo pakan...');
+      try {
+        await fetch('/pakan');
+        setInfo('Pakan selesai diberikan');
+      } catch (e) {
+        setInfo('Gagal menghubungi ESP32');
+      }
+    }
+
+    async function cekStatus() {
+      try {
+        const res = await fetch('/status');
+        const nyala = (await res.text()) === '1';
+        updateBadge(nyala);
+      } catch (e) {}
+    }
+
+    cekStatus();
+    setInterval(cekStatus, 3000);
+  </script>
+</body>
+</html>
+)rawliteral";
+
+void aturPompa(bool nyala) {
+  pompaNyala = nyala;
+  digitalWrite(RELAY_PIN, pompaNyala ? RELAY_ON : RELAY_OFF);
 }
 
 void setup() {
   Serial.begin(115200);
-  
-  pinMode(relayPin, OUTPUT);
-  digitalWrite(relayPin, HIGH); // Pastikan pompa mati saat awal menyala
-  
-  myServo.attach(servoPin);
-  myServo.write(0);
 
-  // Koneksi ke Wi-Fi
+  // Matikan relay sejak awal agar pompa tidak langsung menyala saat boot
+  pinMode(RELAY_PIN, OUTPUT);
+  aturPompa(false);
+
+  pakanServo.attach(SERVO_PIN);
+  pakanServo.write(0);
+
   WiFi.begin(ssid, password);
-  Serial.print("Menghubungkan ke Wi-Fi");
+  Serial.print("Menghubungkan ke WiFi");
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
   }
-  
-  Serial.println("\nTerhubung! Buka IP ini di browser HP:");
+  Serial.println();
+  Serial.print("Buka di browser HP: http://");
   Serial.println(WiFi.localIP());
 
-  // Routing URL
-  server.on("/", handleRoot);
-  server.on("/pump/on", handlePumpOn);
-  server.on("/pump/off", handlePumpOff);
-  server.on("/servo", handleServo);
+  server.on("/", []() {
+    server.send_P(200, "text/html", index_html);
+  });
+
+  server.on("/status", []() {
+    server.send(200, "text/plain", pompaNyala ? "1" : "0");
+  });
+
+  server.on("/pompa", []() {
+    if (server.hasArg("aksi")) {
+      String aksi = server.arg("aksi");
+      if (aksi == "on")  aturPompa(true);
+      if (aksi == "off") aturPompa(false);
+    }
+    server.send(200, "text/plain", pompaNyala ? "1" : "0");
+  });
+
+  server.on("/pakan", []() {
+    pakanServo.write(90); // Buka saluran pakan
+    delay(1500);          // Durasi pakan turun (ms)
+    pakanServo.write(0);  // Tutup kembali saluran pakan
+    server.send(200, "text/plain", "OK");
+  });
 
   server.begin();
 }
