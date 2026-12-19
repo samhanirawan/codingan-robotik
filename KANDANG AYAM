@@ -1,0 +1,401 @@
+#include <WiFi.h>
+#include <WebServer.h>
+#include <ESP32Servo.h>
+
+// ================= GANTI DENGAN WIFI ANDA =================
+const char* ssid     = "Fanny";
+const char* password = "f4n18309";
+
+// ================= KONFIGURASI PIN =================
+const int pinMerah  = 25; // LED Merah
+const int pinKuning = 26; // LED Kuning
+const int pinHijau  = 27; // LED Hijau
+
+const int RELAY_PIN = 32; // Dipindah dari 25 ke 32 agar tidak bentrok dengan pinMerah
+const int SERVO_PIN = 13; // Servo pakan
+
+const int RELAY_ON  = HIGH;
+const int RELAY_OFF = LOW;
+
+WebServer server(80);
+Servo pakanServo;
+
+String statusAktif = "OFF";
+bool modeOtomatis = false;
+unsigned long waktuSebelumnya = 0;
+int langkahOtomatis = 0;
+bool pompaNyala = false;
+
+void matikanSemuaLampu() {
+  digitalWrite(pinMerah, LOW);
+  digitalWrite(pinKuning, LOW);
+  digitalWrite(pinHijau, LOW);
+}
+
+void aturPompa(bool nyala) {
+  pompaNyala = nyala;
+  digitalWrite(RELAY_PIN, pompaNyala ? RELAY_ON : RELAY_OFF);
+}
+
+String getJsonStatus() {
+  return "{\"lampu\":\"" + statusAktif + "\",\"pompa\":" + (pompaNyala ? "true" : "false") + "}";
+}
+
+const char index_html[] PROGMEM = R"rawliteral(
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Smart Chicken Coop</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+    body {
+      background: linear-gradient(135deg, #0f172a, #1e293b);
+      color: #f8fafc;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .container {
+      background: rgba(30, 41, 59, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 24px;
+      padding: 24px;
+      width: 100%;
+      max-width: 400px;
+      box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5);
+      text-align: center;
+    }
+    h1 { font-size: 1.35rem; margin-bottom: 4px; }
+    p.subtitle { font-size: 0.85rem; color: #94a3b8; margin-bottom: 18px; }
+    .card {
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 16px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+      font-size: 0.95rem;
+      font-weight: 600;
+    }
+    .badge {
+      font-size: 0.78rem;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: #334155;
+      color: #cbd5e1;
+    }
+    .badge.on { background: rgba(16, 185, 129, 0.2); color: #34d399; }
+
+    /* Visual Lampu */
+    .traffic-box {
+      background: #090d16;
+      width: 84px;
+      padding: 12px;
+      border-radius: 42px;
+      margin: 0 auto 14px auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      border: 3px solid #334155;
+    }
+    .bulb {
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      background: #1e293b;
+      transition: all 0.3s ease;
+      margin: 0 auto;
+    }
+    .bulb.red.active { background: #ef4444; box-shadow: 0 0 20px #ef4444; }
+    .bulb.yellow.active { background: #eab308; box-shadow: 0 0 20px #eab308; }
+    .bulb.green.active { background: #22c55e; box-shadow: 0 0 20px #22c55e; }
+
+    .nav-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    button {
+      width: 100%;
+      border: none;
+      border-radius: 12px;
+      padding: 12px 8px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+      color: white;
+      transition: transform 0.15s;
+    }
+    button:active { transform: scale(0.95); }
+    .btn-red { background: linear-gradient(145deg, #dc2626, #991b1b); }
+    .btn-yellow { background: linear-gradient(145deg, #eab308, #a16207); color: #0f172a; }
+    .btn-green { background: linear-gradient(145deg, #16a34a, #166534); }
+    .btn-auto { background: linear-gradient(145deg, #2563eb, #1d4ed8); }
+    .btn-off { background: linear-gradient(145deg, #475569, #334155); }
+    .btn-on { background: #10b981; color: #052e16; }
+    .btn-stop { background: #ef4444; color: #ffffff; }
+    .btn-feed { background: #f59e0b; color: #1c1917; }
+    .info { text-align: center; font-size: 0.85rem; color: #38bdf8; min-height: 20px; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Smart Chicken Coop</h1>
+    <p class="subtitle">Kontrol Lampu, Pompa Air &amp; Pakan</p>
+
+    <div class="card">
+      <div class="card-header">
+        <span>Lampu Kandang</span>
+        <span id="status-text" class="badge">OFF</span>
+      </div>
+      <div class="traffic-box">
+        <div id="lamp-red" class="bulb red"></div>
+        <div id="lamp-yellow" class="bulb yellow"></div>
+        <div id="lamp-green" class="bulb green"></div>
+      </div>
+      <div class="nav-grid">
+        <button class="btn-red" onclick="kirimLampu('/merah')">Merah</button>
+        <button class="btn-yellow" onclick="kirimLampu('/kuning')">Kuning</button>
+        <button class="btn-green" onclick="kirimLampu('/hijau')">Hijau</button>
+      </div>
+      <div class="row">
+        <button class="btn-auto" onclick="kirimLampu('/auto')">Otomatis</button>
+        <button class="btn-off" onclick="kirimLampu('/off')">Matikan</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <span>Pompa Air Minum</span>
+        <span id="statusBadge" class="badge">MATI</span>
+      </div>
+      <div class="row">
+        <button class="btn-on" onclick="setPompa('on')">Nyalakan</button>
+        <button class="btn-stop" onclick="setPompa('off')">Matikan</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <span>Servo Pemberi Makan</span>
+        <span class="badge">KATUP</span>
+      </div>
+      <button class="btn-feed" onclick="beriPakan()">Beri Pakan Sekarang</button>
+    </div>
+
+    <div class="info" id="info"></div>
+  </div>
+
+  <script>
+    function setInfo(msg) {
+      document.getElementById('info').innerText = msg;
+    }
+
+    function updateLampuUI(status) {
+      document.getElementById('lamp-red').classList.remove('active');
+      document.getElementById('lamp-yellow').classList.remove('active');
+      document.getElementById('lamp-green').classList.remove('active');
+      document.getElementById('status-text').innerText = status;
+
+      if (status === 'MERAH') document.getElementById('lamp-red').classList.add('active');
+      if (status === 'KUNING') document.getElementById('lamp-yellow').classList.add('active');
+      if (status === 'HIJAU') document.getElementById('lamp-green').classList.add('active');
+    }
+
+    function updatePompaUI(nyala) {
+      const b = document.getElementById('statusBadge');
+      b.innerText = nyala ? 'NYALA' : 'MATI';
+      b.className = nyala ? 'badge on' : 'badge';
+    }
+
+    async function kirimLampu(url) {
+      try {
+        const res = await fetch(url);
+        const status = await res.text();
+        updateLampuUI(status);
+        setInfo('Status lampu: ' + status);
+      } catch (e) {
+        setInfo('Gagal menghubungi ESP32');
+      }
+    }
+
+    async function setPompa(aksi) {
+      try {
+        const res = await fetch('/pompa?aksi=' + aksi);
+        const nyala = (await res.text()) === '1';
+        updatePompaUI(nyala);
+        setInfo(nyala ? 'Pompa air menyala' : 'Pompa air mati');
+      } catch (e) {
+        setInfo('Gagal menghubungi ESP32');
+      }
+    }
+
+    async function beriPakan() {
+      setInfo('Menggerakkan servo pakan...');
+      try {
+        await fetch('/pakan');
+        setInfo('Pakan selesai diberikan');
+      } catch (e) {
+        setInfo('Gagal menghubungi ESP32');
+      }
+    }
+
+    async function cekStatus() {
+      try {
+        const res = await fetch('/status');
+        const data = await res.json();
+        updateLampuUI(data.lampu);
+        updatePompaUI(data.pompa);
+      } catch (e) {}
+    }
+
+    cekStatus();
+    setInterval(cekStatus, 1000);
+  </script>
+</body>
+</html>
+)rawliteral";
+
+void setMerah() {
+  modeOtomatis = false;
+  matikanSemuaLampu();
+  digitalWrite(pinMerah, HIGH);
+  statusAktif = "MERAH";
+  server.send(200, "text/plain", statusAktif);
+}
+
+void setKuning() {
+  modeOtomatis = false;
+  matikanSemuaLampu();
+  digitalWrite(pinKuning, HIGH);
+  statusAktif = "KUNING";
+  server.send(200, "text/plain", statusAktif);
+}
+
+void setHijau() {
+  modeOtomatis = false;
+  matikanSemuaLampu();
+  digitalWrite(pinHijau, HIGH);
+  statusAktif = "HIJAU";
+  server.send(200, "text/plain", statusAktif);
+}
+
+void setAuto() {
+  modeOtomatis = true;
+  langkahOtomatis = 0;
+  waktuSebelumnya = millis();
+  statusAktif = "OTOMATIS";
+  server.send(200, "text/plain", statusAktif);
+}
+
+void setOff() {
+  modeOtomatis = false;
+  matikanSemuaLampu();
+  statusAktif = "OFF";
+  server.send(200, "text/plain", statusAktif);
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(pinMerah, OUTPUT);
+  pinMode(pinKuning, OUTPUT);
+  pinMode(pinHijau, OUTPUT);
+  matikanSemuaLampu();
+
+  pinMode(RELAY_PIN, OUTPUT);
+  aturPompa(false);
+
+  pakanServo.attach(SERVO_PIN);
+  pakanServo.write(0);
+
+  WiFi.begin(ssid, password);
+  Serial.print("Menghubungkan ke WiFi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  Serial.println("\nTerhubung! Buka di browser HP: http://" + WiFi.localIP().toString());
+
+  server.on("/", []() {
+    server.send_P(200, "text/html", index_html);
+  });
+
+  server.on("/status", []() {
+    server.send(200, "application/json", getJsonStatus());
+  });
+
+  server.on("/merah", setMerah);
+  server.on("/kuning", setKuning);
+  server.on("/hijau", setHijau);
+  server.on("/auto", setAuto);
+  server.on("/off", setOff);
+
+  server.on("/pompa", []() {
+    if (server.hasArg("aksi")) {
+      String aksi = server.arg("aksi");
+      if (aksi == "on")  aturPompa(true);
+      if (aksi == "off") aturPompa(false);
+    }
+    server.send(200, "text/plain", pompaNyala ? "1" : "0");
+  });
+
+  server.on("/pakan", []() {
+    pakanServo.write(90);
+    delay(1500);
+    pakanServo.write(0);
+    server.send(200, "text/plain", "OK");
+  });
+
+  server.begin();
+}
+
+void loop() {
+  server.handleClient();
+
+  if (modeOtomatis) {
+    unsigned long waktuSekarang = millis();
+    if (langkahOtomatis == 0) {
+      matikanSemuaLampu();
+      digitalWrite(pinMerah, HIGH);
+      statusAktif = "MERAH";
+      if (waktuSekarang - waktuSebelumnya >= 4000) {
+        waktuSebelumnya = waktuSekarang;
+        langkahOtomatis = 1;
+      }
+    } else if (langkahOtomatis == 1) {
+      matikanSemuaLampu();
+      digitalWrite(pinHijau, HIGH);
+      statusAktif = "HIJAU";
+      if (waktuSekarang - waktuSebelumnya >= 4000) {
+        waktuSebelumnya = waktuSekarang;
+        langkahOtomatis = 2;
+      }
+    } else if (langkahOtomatis == 2) {
+      matikanSemuaLampu();
+      digitalWrite(pinKuning, HIGH);
+      statusAktif = "KUNING";
+      if (waktuSekarang - waktuSebelumnya >= 1500) {
+        waktuSebelumnya = waktuSekarang;
+        langkahOtomatis = 0;
+      }
+    }
+  }
+}
