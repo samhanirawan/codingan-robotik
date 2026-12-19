@@ -3,15 +3,15 @@
 #include <ESP32Servo.h>
 
 // ================= GANTI DENGAN WIFI ANDA =================
-const char* ssid     = "Fanny";
-const char* password = "f4n18309";
+const char* ssid     = "samsam";
+const char* password = "shashaaa";
 
 // ================= KONFIGURASI PIN =================
 const int pinMerah  = 25; // LED Merah
 const int pinKuning = 26; // LED Kuning
 const int pinHijau  = 27; // LED Hijau
 
-const int RELAY_PIN = 32; // Dipindah dari 25 ke 32 agar tidak bentrok dengan pinMerah
+const int RELAY_PIN = 14; // Dipindah dari 25 ke 32 agar tidak bentrok dengan pinMerah
 const int SERVO_PIN = 13; // Servo pakan
 
 const int RELAY_ON  = HIGH;
@@ -30,6 +30,12 @@ void matikanSemuaLampu() {
   digitalWrite(pinMerah, LOW);
   digitalWrite(pinKuning, LOW);
   digitalWrite(pinHijau, LOW);
+}
+
+void nyalakanSemuaLampu() {
+  digitalWrite(pinMerah, HIGH);
+  digitalWrite(pinKuning, HIGH);
+  digitalWrite(pinHijau, HIGH);
 }
 
 void aturPompa(bool nyala) {
@@ -122,7 +128,7 @@ const char index_html[] PROGMEM = R"rawliteral(
 
     .nav-grid {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(2, 1fr);
       gap: 8px;
       margin-bottom: 8px;
     }
@@ -146,6 +152,7 @@ const char index_html[] PROGMEM = R"rawliteral(
     .btn-red { background: linear-gradient(145deg, #dc2626, #991b1b); }
     .btn-yellow { background: linear-gradient(145deg, #eab308, #a16207); color: #0f172a; }
     .btn-green { background: linear-gradient(145deg, #16a34a, #166534); }
+    .btn-all { background: linear-gradient(145deg, #06b6d4, #0e7490); color: #082f49; }
     .btn-auto { background: linear-gradient(145deg, #2563eb, #1d4ed8); }
     .btn-off { background: linear-gradient(145deg, #475569, #334155); }
     .btn-on { background: #10b981; color: #052e16; }
@@ -173,6 +180,7 @@ const char index_html[] PROGMEM = R"rawliteral(
         <button class="btn-red" onclick="kirimLampu('/merah')">Merah</button>
         <button class="btn-yellow" onclick="kirimLampu('/kuning')">Kuning</button>
         <button class="btn-green" onclick="kirimLampu('/hijau')">Hijau</button>
+        <button class="btn-all" onclick="kirimLampu('/semua')">Semua</button>
       </div>
       <div class="row">
         <button class="btn-auto" onclick="kirimLampu('/auto')">Otomatis</button>
@@ -208,14 +216,23 @@ const char index_html[] PROGMEM = R"rawliteral(
     }
 
     function updateLampuUI(status) {
-      document.getElementById('lamp-red').classList.remove('active');
-      document.getElementById('lamp-yellow').classList.remove('active');
-      document.getElementById('lamp-green').classList.remove('active');
+      const red = document.getElementById('lamp-red');
+      const yellow = document.getElementById('lamp-yellow');
+      const green = document.getElementById('lamp-green');
+
+      red.classList.remove('active');
+      yellow.classList.remove('active');
+      green.classList.remove('active');
       document.getElementById('status-text').innerText = status;
 
-      if (status === 'MERAH') document.getElementById('lamp-red').classList.add('active');
-      if (status === 'KUNING') document.getElementById('lamp-yellow').classList.add('active');
-      if (status === 'HIJAU') document.getElementById('lamp-green').classList.add('active');
+      if (status === 'MERAH') red.classList.add('active');
+      if (status === 'KUNING') yellow.classList.add('active');
+      if (status === 'HIJAU') green.classList.add('active');
+      if (status === 'SEMUA') {
+        red.classList.add('active');
+        yellow.classList.add('active');
+        green.classList.add('active');
+      }
     }
 
     function updatePompaUI(nyala) {
@@ -296,6 +313,13 @@ void setHijau() {
   server.send(200, "text/plain", statusAktif);
 }
 
+void setSemua() {
+  modeOtomatis = false;
+  nyalakanSemuaLampu();
+  statusAktif = "SEMUA";
+  server.send(200, "text/plain", statusAktif);
+}
+
 void setAuto() {
   modeOtomatis = true;
   langkahOtomatis = 0;
@@ -345,6 +369,7 @@ void setup() {
   server.on("/merah", setMerah);
   server.on("/kuning", setKuning);
   server.on("/hijau", setHijau);
+  server.on("/semua", setSemua);
   server.on("/auto", setAuto);
   server.on("/off", setOff);
 
