@@ -11,8 +11,8 @@ const int pinMerah  = 25; // LED Merah
 const int pinKuning = 26; // LED Kuning
 const int pinHijau  = 27; // LED Hijau
 
-const int RELAY_PIN = 32; // Dipindah dari 25 ke 32 agar tidak bentrok dengan pinMerah
-const int SERVO_PIN = 13; // Servo pakan
+const int RELAY_PIN = 14; // Kontrol pompa air mini (GPIO 14)
+const int SERVO_PIN = 13; // Kontrol servo pakan
 
 const int RELAY_ON  = HIGH;
 const int RELAY_OFF = LOW;
@@ -35,6 +35,19 @@ void matikanSemuaLampu() {
 void aturPompa(bool nyala) {
   pompaNyala = nyala;
   digitalWrite(RELAY_PIN, pompaNyala ? RELAY_ON : RELAY_OFF);
+}
+
+void aktifkanModeOtomatisLampu() {
+  modeOtomatis = true;
+  langkahOtomatis = 0;
+  waktuSebelumnya = millis();
+  statusAktif = "OTOMATIS";
+}
+
+void gerakkanServoPakan() {
+  pakanServo.write(90); // Buka saluran pakan
+  delay(1500);          // Durasi pakan turun (ms)
+  pakanServo.write(0);  // Tutup kembali saluran pakan
 }
 
 String getJsonStatus() {
@@ -143,6 +156,13 @@ const char index_html[] PROGMEM = R"rawliteral(
       transition: transform 0.15s;
     }
     button:active { transform: scale(0.95); }
+    .btn-all {
+      background: linear-gradient(145deg, #8b5cf6, #6d28d9);
+      padding: 14px 10px;
+      font-size: 0.95rem;
+      margin-bottom: 14px;
+      box-shadow: 0 6px 16px rgba(109, 40, 217, 0.35);
+    }
     .btn-red { background: linear-gradient(145deg, #dc2626, #991b1b); }
     .btn-yellow { background: linear-gradient(145deg, #eab308, #a16207); color: #0f172a; }
     .btn-green { background: linear-gradient(145deg, #16a34a, #166534); }
@@ -158,6 +178,8 @@ const char index_html[] PROGMEM = R"rawliteral(
   <div class="container">
     <h1>Smart Chicken Coop</h1>
     <p class="subtitle">Kontrol Lampu, Pompa Air &amp; Pakan</p>
+
+    <button class="btn-all" onclick="jalankanSemua()">Jalankan Semua (Lampu Auto + Pompa + Pakan)</button>
 
     <div class="card">
       <div class="card-header">
@@ -222,6 +244,17 @@ const char index_html[] PROGMEM = R"rawliteral(
       const b = document.getElementById('statusBadge');
       b.innerText = nyala ? 'NYALA' : 'MATI';
       b.className = nyala ? 'badge on' : 'badge';
+    }
+
+    async function jalankanSemua() {
+      setInfo('Menjalankan mode otomatis lampu, pompa air, dan servo pakan...');
+      try {
+        await fetch('/jalankan-semua');
+        await cekStatus();
+        setInfo('Semua sistem telah dijalankan.');
+      } catch (e) {
+        setInfo('Gagal menghubungi ESP32');
+      }
     }
 
     async function kirimLampu(url) {
@@ -297,10 +330,7 @@ void setHijau() {
 }
 
 void setAuto() {
-  modeOtomatis = true;
-  langkahOtomatis = 0;
-  waktuSebelumnya = millis();
-  statusAktif = "OTOMATIS";
+  aktifkanModeOtomatisLampu();
   server.send(200, "text/plain", statusAktif);
 }
 
@@ -358,10 +388,15 @@ void setup() {
   });
 
   server.on("/pakan", []() {
-    pakanServo.write(90);
-    delay(1500);
-    pakanServo.write(0);
+    gerakkanServoPakan();
     server.send(200, "text/plain", "OK");
+  });
+
+  server.on("/jalankan-semua", []() {
+    aktifkanModeOtomatisLampu();
+    aturPompa(true);
+    gerakkanServoPakan();
+    server.send(200, "application/json", getJsonStatus());
   });
 
   server.begin();
