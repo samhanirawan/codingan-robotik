@@ -11,7 +11,7 @@ const int pinMerah  = 25; // LED Merah
 const int pinKuning = 26; // LED Kuning
 const int pinHijau  = 27; // LED Hijau
 
-const int RELAY_PIN = 14; // Dipindah dari 25 ke 32 agar tidak bentrok dengan pinMerah
+const int RELAY_PIN = 32; // Dipindah dari 25 ke 32 agar tidak bentrok dengan pinMerah
 const int SERVO_PIN = 13; // Servo pakan
 
 const int RELAY_ON  = HIGH;
