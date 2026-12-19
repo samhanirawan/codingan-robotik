@@ -7,7 +7,7 @@ const char* ssid     = "samsam";
 const char* password = "shashaaa";
 
 // ================= KONFIGURASI PIN =================
-const int RELAY_PIN = 25; // Kontrol pompa air mini
+const int RELAY_PIN = 14; // Kontrol pompa air mini
 const int SERVO_PIN = 13; // Kontrol servo pakan
 
 // Kebanyakan modul relay aktif saat LOW (Active LOW)
