@@ -1,195 +1,113 @@
-#include <WiFi.h>
 #include <WebServer.h>
 #include <ESP32Servo.h>
 
-// ================= GANTI DENGAN WIFI ANDA =================
-const char* ssid     = "samsam";
+// Kredensial simulator Cirkit. Ganti untuk jaringan Wi-Fi fisik Anda.
+const char* ssid = "samsam";
 const char* password = "shashaaa";
 
-// ================= KONFIGURASI PIN =================
-const int RELAY_PIN  = 14; // Kontrol pompa air mini
-const int SERVO_PIN  = 13; // Kontrol servo pakan
-const int pinMerah   = 25; // Lampu merah (dipindah dari 25 agar tidak bentrok dengan relay)
-const int pinKuning  = 26; // Lampu kuning
-const int pinHijau   = 27; // Lampu hijau
+// Sesuai wiring pada diagram
+const int RELAY_PIN = 14;
+const int SERVO_PIN = 13;
+const int pinMerah = 25;
+const int pinKuning = 26;
+const int pinHijau = 27;
 
-// Kebanyakan modul relay aktif saat HIGH/LOW sesuai modul Anda
-const int RELAY_ON  = HIGH;
+// Modul relay pada diagram disetel activeLow=false
+const int RELAY_ON = HIGH;
 const int RELAY_OFF = LOW;
 
 WebServer server(80);
 Servo pakanServo;
-
 bool pompaNyala = false;
-String statusLampu = "OFF"; // OFF, SEMUA_NYALA, MERAH, KUNING, HIJAU
+String statusLampu = "OFF";
 
 const char index_html[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html lang="id">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>NNS SMART SYSTEM</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
-    body {
-      background: linear-gradient(135deg, #0f172a, #1e293b);
-      color: #f8fafc;
-      min-height: 100vh;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      padding: 20px;
-    }
-    .box {
-      width: 100%;
-      max-width: 420px;
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 18px;
-      padding: 22px;
-      box-shadow: 0 20px 30px rgba(0, 0, 0, 0.45);
-    }
-    h1 { font-size: 1.45rem; margin-bottom: 4px; text-align: center; letter-spacing: 0.5px; }
-    .sub { font-size: 0.85rem; color: #94a3b8; text-align: center; margin-bottom: 18px; }
-    .card {
-      background: #0f172a;
-      border: 1px solid #334155;
-      border-radius: 14px;
-      padding: 16px;
-      margin-bottom: 14px;
-    }
-    .title {
-      font-size: 0.95rem;
-      font-weight: 600;
-      margin-bottom: 12px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-    .badge {
-      font-size: 0.75rem;
-      padding: 3px 10px;
-      border-radius: 999px;
-      background: #334155;
-      color: #cbd5e1;
-    }
-    .badge.on {
-      background: rgba(16, 185, 129, 0.2);
-      color: #34d399;
-    }
-    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    .lamp-row { display: flex; justify-content: center; gap: 18px; margin-bottom: 14px; }
-    .bulb {
-      width: 34px;
-      height: 34px;
-      border-radius: 50%;
-      background: #1e293b;
-      border: 2px solid #475569;
-      transition: all 0.25s ease;
-    }
-    .bulb.red.active { background: #ef4444; border-color: #fca5a5; box-shadow: 0 0 16px #ef4444; }
-    .bulb.yellow.active { background: #eab308; border-color: #fde047; box-shadow: 0 0 16px #eab308; }
-    .bulb.green.active { background: #22c55e; border-color: #86efac; box-shadow: 0 0 16px #22c55e; }
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NNS Smart System</title>
+<style>
+*{box-sizing:border-box;font-family:system-ui,sans-serif}body{margin:0;padding:20px;background:#0f172a;color:#f8fafc;min-height:100vh;display:grid;place-items:center}.box{width:100%;max-width:430px;background:#1e293b;border:1px solid #334155;border-radius:18px;padding:22px}h1,.sub{text-align:center}.sub{color:#94a3b8;margin-bottom:18px}.card{background:#0f172a;border:1px solid #334155;border-radius:14px;padding:16px;margin:14px 0}.title{display:flex;justify-content:space-between;margin-bottom:12px;font-weight:600}.badge{background:#334155;padding:3px 10px;border-radius:999px;font-size:.75rem}.on{background:#065f46;color:#a7f3d0}.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}button{width:100%;padding:11px;border:0;border-radius:10px;font-size:.9rem;font-weight:600;cursor:pointer;margin:4px 0}.green{background:#10b981}.red{background:#ef4444;color:white}.blue{background:#2563eb;color:white}.gray{background:#475569;color:white}.bulbs{display:flex;justify-content:center;gap:18px;margin:15px}.bulb{width:32px;height:32px;border-radius:50%;background:#334155}.active.redbulb{background:#ef4444;box-shadow:0 0 15px #ef4444}.active.yellowbulb{background:#eab308;box-shadow:0 0 15px #eab308}.active.greenbulb{background:#22c55e;box-shadow:0 0 15px #22c55e}#info{text-align:center;color:#38bdf8;min-height:1.4em}
+</style></head><body><main class="box">
+<h1>NNS SMART SYSTEM</h1><p class="sub">Kontrol Pompa, Servo Pakan &amp; Lampu</p>
+<section class="card"><div class="title"><span>Pompa Air</span><span id="statusBadge" class="badge">MATI</span></div><div class="row"><button class="green" onclick="setPompa('on')">Nyalakan</button><button class="red" onclick="setPompa('off')">Matikan</button></div></section>
+<section class="card"><div class="title"><span>Servo Pemberi Pakan</span></div><button class="blue" onclick="beriPakan()">Beri Pakan Sekarang</button></section>
+<section class="card"><div class="title"><span>Lampu</span><span id="lampuBadge" class="badge">OFF</span></div><div class="bulbs"><i id="lamp-red" class="bulb redbulb"></i><i id="lamp-yellow" class="bulb yellowbulb"></i><i id="lamp-green" class="bulb greenbulb"></i></div><button class="blue" onclick="kontrolLampu('/lampu/semua')">Nyalakan Semua Lampu</button><button class="gray" onclick="kontrolLampu('/lampu/mati')">Matikan Semua Lampu</button></section>
+<div id="info"></div></main><script>
+function setInfo(m){document.getElementById('info').innerText=m}
+function updatePompaUI(on){const b=document.getElementById('statusBadge');b.innerText=on?'NYALA':'MATI';b.className=on?'badge on':'badge'}
+function updateLampuUI(s){const ids=['lamp-red','lamp-yellow','lamp-green'];ids.forEach(id=>document.getElementById(id).classList.remove('active'));document.getElementById('lampuBadge').innerText=s;if(s==='SEMUA_NYALA')ids.forEach(id=>document.getElementById(id).classList.add('active'))}
+async function request(path){const r=await fetch(path);if(!r.ok)throw new Error('HTTP '+r.status);return r.text()}
+async function setPompa(state){try{const t=await request('/pompa/'+state);updatePompaUI(state==='on');setInfo(t)}catch(e){setInfo('Gagal menghubungi ESP32')}}
+async function beriPakan(){try{setInfo(await request('/pakan'))}catch(e){setInfo('Gagal menghubungi ESP32')}}
+async function kontrolLampu(path){try{const t=await request(path);updateLampuUI(path.endsWith('semua')?'SEMUA_NYALA':'OFF');setInfo(t)}catch(e){setInfo('Gagal menghubungi ESP32')}}
+</script></body></html>
+)rawliteral";
 
-    button {
-      width: 100%;
-      padding: 11px;
-      border: none;
-      border-radius: 10px;
-      font-size: 0.9rem;
-      font-weight: 600;
-      cursor: pointer;
-      transition: transform 0.12s ease, opacity 0.2s ease;
-    }
-    button:active { transform: scale(0.97); }
-    .btn-on { background: #10b981; color: #052e16; }
-    .btn-off { background: #ef4444; color: #ffffff; }
-    .btn-feed { background: #f59e0b; color: #1c1917; }
-    .btn-all-lamps {
-      background: linear-gradient(135deg, #38bdf8, #2563eb);
-      color: #ffffff;
-      margin-bottom: 10px;
-    }
-    .btn-lamp-off { background: #475569; color: #f8fafc; }
-    .info {
-      text-align: center;
-      font-size: 0.85rem;
-      color: #38bdf8;
-      min-height: 20px;
-      margin-top: 6px;
-    }
-  </style>
-</head>
-<body>
-  <div class="box">
-    <h1>NNS SMART SYSTEM</h1>
-    <p class="sub">Kontrol Pompa Air, Servo Pakan &amp; Lampu</p>
+void setLamps(bool on) {
+  digitalWrite(pinMerah, on ? HIGH : LOW);
+  digitalWrite(pinKuning, on ? HIGH : LOW);
+  digitalWrite(pinHijau, on ? HIGH : LOW);
+  statusLampu = on ? "SEMUA_NYALA" : "OFF";
+}
 
-    <div class="card">
-      <div class="title">
-        <span>Pompa Air Minum</span>
-        <span id="statusBadge" class="badge">MATI</span>
-      </div>
-      <div class="row">
-        <button class="btn-on" onclick="setPompa('on')">Nyalakan</button>
-        <button class="btn-off" onclick="setPompa('off')">Matikan</button>
-      </div>
-    </div>
+void setup() {
+  Serial.begin(115200);
+  pinMode(RELAY_PIN, OUTPUT);
+  digitalWrite(RELAY_PIN, RELAY_OFF);
+  pinMode(pinMerah, OUTPUT);
+  pinMode(pinKuning, OUTPUT);
+  pinMode(pinHijau, OUTPUT);
+  setLamps(false);
 
-    <div class="card">
-      <div class="title">
-        <span>Servo Pemberi Makan</span>
-        <span class="badge">KATUP</span>
-      </div>
-      <button class="btn-feed" onclick="beriPakan()">Beri Pakan Sekarang</button>
-    </div>
-
-    <div class="card">
-      <div class="title">
-        <span>Lampu</span>
-        <span id="lampuBadge" class="badge">OFF</span>
-      </div>
-      <div class="lamp-row">
-        <div id="lamp-red" class="bulb red"></div>
-        <div id="lamp-yellow" class="bulb yellow"></div>
-        <div id="lamp-green" class="bulb green"></div>
-      </div>
-      <button class="btn-all-lamps" onclick="kontrolLampu('/lampu/semua')">Nyalakan Semua Lampu</button>
-      <button class="btn-lamp-off" onclick="kontrolLampu('/lampu/mati')">Matikan Semua Lampu</button>
-    </div>
-
-    <div class="info" id="info"></div>
-  </div>
-
-  <script>
-    function setInfo(msg) {
-      document.getElementById('info').innerText = msg;
-    }
-
-    function updatePompaUI(nyala) {
-      const b = document.getElementById('statusBadge');
-      b.innerText = nyala ? 'NYALA' : 'MATI';
-      b.className = nyala ? 'badge on' : 'badge';
-    }
-
-    function updateLampuUI(status) {
-      const red = document.getElementById('lamp-red');
-      const yellow = document.getElementById('lamp-yellow');
-      const green = document.getElementById('lamp-green');
-      const badge = document.getElementById('lampuBadge');
-
-      red.classList.remove('active');
-      yellow.classList.remove('active');
-      green.classList.remove('active');
-      badge.innerText = status;
-      badge.className = status !== 'OFF' ? 'badge on' : 'badge';
-
-      if (status === 'SEMUA_NYALA') {
-        red.classList.add('active');
-        yellow.classList.add('active');
-        green.classList.add('active');
-      }
-    }
-
-    async function setPompa
+  pakanServo.setPeriodHertz(50);
+  pakanServo.attach(SERVO_PIN, 500, 2400);
+  pakanServo.write(0);
+  
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(ssid, password);
+  Serial.print("Menghubungkan ke Wi-Fi");
+  const unsigned long mulai = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - mulai < 20000) {
+    delay(250);
+    Serial.print('.');
+  }
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println();
+    Serial.print("Alamat web: http://");
+    Serial.println(WiFi.localIP());
+  } else {
+    Serial.println("\nWi-Fi belum tersambung; coba sambungkan ulang nanti.");
+  }
+  
+  server.on("/", HTTP_GET, []() { server.send_P(200, "text/html", index_html); });
+  server.on("/pompa/on", HTTP_GET, []() {
+    pompaNyala = true; digitalWrite(RELAY_PIN, RELAY_ON);
+    server.send(200, "text/plain", "Pompa dinyalakan");
+  });
+  server.on("/pompa/off", HTTP_GET, []() {
+    pompaNyala = false; digitalWrite(RELAY_PIN, RELAY_OFF);
+    server.send(200, "text/plain", "Pompa dimatikan");
+  });
+  server.on("/pakan", HTTP_GET, []() {
+    pakanServo.write(90); delay(700); pakanServo.write(0);
+    server.send(200, "text/plain", "Pakan diberikan");
+  });
+  server.on("/lampu/semua", HTTP_GET, []() {
+    setLamps(true); server.send(200, "text/plain", "Semua lampu dinyalakan");
+  });
+  server.on("/lampu/mati", HTTP_GET, []() {
+    setLamps(false); server.send(200, "text/plain", "Semua lampu dimatikan");
+  });
+  server.onNotFound([]() { server.send(404, "text/plain", "Alamat tidak ditemukan"); });
+  server.begin();
+  }
+  
+  void loop() {
+  if (WiFi.status() != WL_CONNECTED) {
+    static unsigned long lastRetry = 0;
+    if (millis() - lastRetry >= 10000) { lastRetry = millis(); WiFi.reconnect(); }
+  }
+  server.handleClient();
+  }
