@@ -3,8 +3,8 @@
 #include <ESP32Servo.h>
 
 // ================= GANTI DENGAN WIFI ANDA =================
-const char* ssid     = "Fanny";
-const char* password = "f4n18309";
+const char* ssid     = "samsam";
+const char* password = "shashaaa";
 
 // ================= KONFIGURASI PIN =================
 const int pinMerah  = 25; // LED Merah
